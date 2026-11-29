@@ -6,6 +6,12 @@ type CurrentUser = {
   scopes: string[];
 };
 
+type DirectoryObject = {
+  id: string;
+  object_type: "ou" | "user" | "computer";
+  name: string;
+};
+
 function getCookie(name: string) {
   const prefix = `${name}=`;
   const cookie = document.cookie.split("; ").find((value) => value.startsWith(prefix));
@@ -16,6 +22,7 @@ export function App() {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
+  const [directoryObjects, setDirectoryObjects] = useState<DirectoryObject[]>([]);
 
   async function loadSession() {
     const response = await fetch("/api/v1/auth/me", { credentials: "same-origin" });
@@ -36,7 +43,7 @@ export function App() {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role: "platform_admin", scopes: ["fixture:local"] }),
+      body: JSON.stringify({ role: "platform_admin", scopes: ["fixture:local", "ou:pilot"] }),
     });
     if (!response.ok) {
       setMessage("Local fixture sign-in is unavailable");
@@ -68,8 +75,21 @@ export function App() {
     });
     if (response.ok) {
       setUser(null);
+      setDirectoryObjects([]);
       setMessage("Signed out");
     }
+  }
+
+  async function browseDirectory() {
+    setMessage("Loading directory…");
+    const response = await fetch("/api/v1/ad/objects", { credentials: "same-origin" });
+    const body = await response.json();
+    if (!response.ok) {
+      setMessage(body.detail || "Directory request failed");
+      return;
+    }
+    setDirectoryObjects(body.items);
+    setMessage(`${body.items.length} directory objects loaded`);
   }
 
   return (
@@ -96,9 +116,20 @@ export function App() {
               </div>
             </dl>
             <div className="actions">
+              <button onClick={() => void browseDirectory()}>Browse AD fixture</button>
               <button onClick={() => void runFixtureJob()}>Run fixture job</button>
               <button className="secondary" onClick={() => void signOut()}>Sign out</button>
             </div>
+            {directoryObjects.length > 0 && (
+              <ul className="directory-list" aria-label="Directory objects">
+                {directoryObjects.map((object) => (
+                  <li key={object.id}>
+                    <span>{object.object_type}</span>
+                    {object.name}
+                  </li>
+                ))}
+              </ul>
+            )}
           </>
         ) : (
           <>

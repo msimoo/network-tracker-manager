@@ -18,12 +18,19 @@ router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
 oauth = OAuth()
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
-    "viewer": {"read"},
-    "helpdesk": {"read", "ad.user.reset", "ad.user.unlock"},
+    "viewer": {"read", "ad.read", "endpoint.read", "network.read"},
+    "helpdesk": {"read", "ad.read", "ad.user.reset", "ad.user.unlock"},
     "endpoint_operator": {"read", "endpoint.read", "endpoint.change"},
     "network_operator": {"read", "network.read", "network.change.request"},
     "network_approver": {"read", "network.change.approve"},
-    "platform_admin": {"read", "fixture.run", "platform.configure"},
+    "platform_admin": {
+        "read",
+        "ad.read",
+        "endpoint.read",
+        "network.read",
+        "fixture.run",
+        "platform.configure",
+    },
 }
 
 if settings.oidc_metadata_url and settings.oidc_client_id and settings.oidc_client_secret:

@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.audit import append_audit_event
+from app.ad import router as ad_router
 from app.auth import require_access, router as auth_router
 from app.config import get_settings
 from app.database import SessionLocal
@@ -25,6 +26,7 @@ app.add_middleware(
     max_age=600,
 )
 app.include_router(auth_router)
+app.include_router(ad_router)
 
 
 class FixtureJobRequest(BaseModel):

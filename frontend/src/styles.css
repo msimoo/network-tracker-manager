@@ -108,3 +108,28 @@ button:focus-visible,
   margin-bottom: 0;
 }
 
+.directory-list {
+  display: grid;
+  gap: 8px;
+  margin: 24px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.directory-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: #0b1725;
+}
+
+.directory-list span {
+  min-width: 72px;
+  color: #6ee7b7;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
