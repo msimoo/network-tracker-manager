@@ -1,16 +1,30 @@
-from fastapi import FastAPI, HTTPException, status
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI, HTTPException, status
 from kombu.exceptions import OperationalError
 from pydantic import BaseModel, Field
 from redis import Redis
 from sqlalchemy import text
-from uuid import uuid4
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.middleware.sessions import SessionMiddleware
 
+from app.audit import append_audit_event
+from app.auth import require_access, router as auth_router
 from app.config import get_settings
 from app.database import SessionLocal
+from app.models import AuthSession
 from app.worker import record_fixture_result
 
 settings = get_settings()
 app = FastAPI(title=settings.app_name)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.oauth_state_secret.get_secret_value(),
+    https_only=not settings.fixture_mode,
+    same_site="lax",
+    max_age=600,
+)
+app.include_router(auth_router)
 
 
 class FixtureJobRequest(BaseModel):
@@ -37,16 +51,49 @@ def ready() -> dict[str, str]:
 
 
 @app.post("/api/v1/fixtures/jobs", status_code=status.HTTP_202_ACCEPTED)
-def create_fixture_job(request: FixtureJobRequest) -> dict[str, str]:
+def create_fixture_job(
+    request: FixtureJobRequest,
+    actor: AuthSession = Depends(require_access("fixture.run", "fixture:local")),
+) -> dict[str, str]:
     if not settings.fixture_mode:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     job_id = str(uuid4())
     try:
+        append_audit_event(
+            actor=actor,
+            action="fixture.run",
+            target_type="fixture",
+            target_id="local",
+            outcome="intent_recorded",
+            correlation_id=job_id,
+        )
+    except SQLAlchemyError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Audit storage unavailable",
+        ) from error
+    try:
         record_fixture_result.apply_async(args=(request.payload, job_id), task_id=job_id)
     except OperationalError as error:
+        append_audit_event(
+            actor=actor,
+            action="fixture.run",
+            target_type="fixture",
+            target_id="local",
+            outcome="dispatch_failed",
+            correlation_id=job_id,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Job queue unavailable",
         ) from error
+    append_audit_event(
+        actor=actor,
+        action="fixture.run",
+        target_type="fixture",
+        target_id="local",
+        outcome="dispatched",
+        correlation_id=job_id,
+    )
     return {"job_id": job_id}
 

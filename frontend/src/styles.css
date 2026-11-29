@@ -43,7 +43,68 @@ section h2 {
 }
 
 section p {
-  margin-bottom: 0;
   color: #a9b7c8;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin: 24px 0;
+}
+
+dl div {
+  padding: 14px;
+  border: 1px solid #26364a;
+  border-radius: 10px;
+}
+
+dt {
+  color: #7f91a7;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+}
+
+dd {
+  margin: 5px 0 0;
+  font-weight: 700;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+button,
+.button {
+  padding: 11px 16px;
+  border: 1px solid #6ee7b7;
+  border-radius: 9px;
+  color: #07130f;
+  background: #6ee7b7;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+button.secondary,
+.button.secondary {
+  color: #dbe7f4;
+  border-color: #3a4c62;
+  background: transparent;
+}
+
+button:focus-visible,
+.button:focus-visible {
+  outline: 3px solid #ffffff;
+  outline-offset: 3px;
+}
+
+.status {
+  overflow-wrap: anywhere;
+  margin-bottom: 0;
 }
 
