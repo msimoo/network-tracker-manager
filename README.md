@@ -11,7 +11,21 @@ Internal Active Directory, endpoint, and network operations platform.
 5. Start a worker with `uv run --project backend celery -A app.worker.celery_app worker --loglevel=INFO`.
 6. Install and start the UI with `npm --prefix frontend install` and `npm --prefix frontend run dev`.
 
-Fixture jobs are available only while `ADNMS_FIXTURE_MODE=true`. Real AD, WinRM, and SNMP integrations remain disabled until their lab gates pass.
+### Running without Docker
+
+Docker is optional. With a local PostgreSQL server, create the database and the two application roles once:
+
+```bash
+psql -h 127.0.0.1 -U postgres -d postgres \
+  -c "CREATE ROLE ad_nms_migration LOGIN PASSWORD 'local-migration-only'" \
+  -c "CREATE ROLE ad_nms_runtime LOGIN PASSWORD 'local-runtime-only'" \
+  -c "CREATE DATABASE ad_nms"
+psql -h 127.0.0.1 -U postgres -d ad_nms -f ops/postgres/grants.sql
+```
+
+Point `ADNMS_DATABASE_URL` and `ADNMS_MIGRATION_DATABASE_URL` at `127.0.0.1:5432`, then run the Alembic command above. Redis is only needed for a real Celery worker: with `ADNMS_CELERY_TASK_ALWAYS_EAGER=true` the API runs tasks in-process and `/health/ready` skips the Redis check.
+
+Fixture jobs are available only while `ADNMS_FIXTURE_MODE=true`. WinRM remains disabled until its lab gate passes.
 
 Local fixture mode exposes `POST /api/v1/auth/dev-session` for browser testing. Keep fixture mode disabled outside a developer workstation. Production login requires all OIDC settings shown in `.env.example`, a random state secret of at least 32 characters, and organization group-to-role and group-to-scope mappings.
 
@@ -42,7 +56,29 @@ Fixture mode enrolls two switches — `LAB-CORE-01` in `site:lab-a` and `LAB-ACC
 
 A rate is `8 × octet delta ÷ actual elapsed seconds ÷ 1,000,000`. Octet counts use `numeric(20,0)` so the full unsigned 64-bit counter range fits. A point is suppressed rather than zeroed when the observation is a baseline, a duplicate timestamp, out of order, beyond the 300-second gap threshold, or after a counter or uptime regression — the UI draws a gap instead of a misleading line.
 
-SNMPv3 collection is not wired yet: outside fixture mode these routes answer 503.
+### SNMPv3 collection
+
+Set `ADNMS_SNMP_ENABLED=true` with a username, authentication key, and privacy key. Only authPriv is supported: there is no v2c or noAuthNoPriv fallback, and a partially configured collector refuses to start. Enroll devices, then poll from the UI or let Celery beat sweep them every 60 seconds:
+
+```bash
+uv run --project backend python scripts/enroll_device.py --list
+uv run --project backend python scripts/enroll_device.py \
+  --name LAB-CORE-01 --address 10.20.0.11 --site lab-a --vendor Cisco --model "Catalyst 9300"
+```
+
+Collection walks `ifName`, `ifDescr`, `ifAlias`, `ifAdminStatus`, `ifOperStatus`, `ifHighSpeed`, `ifHCInOctets`, and `ifHCOutOctets`, keyed by `ifIndex`. Discovered ports start as `classification=unknown`; that field is an operator decision and is never overwritten by discovery.
+
+### Local SNMP simulator
+
+`scripts/snmp_simulator.py` serves a switch image over SNMPv3 authPriv on loopback with counters that advance in real time, so the collector can be exercised without lab hardware:
+
+```bash
+uv run --project backend python scripts/snmp_simulator.py --port 1161
+uv run --project backend python scripts/enroll_device.py \
+  --name LAB-SIM-01 --address 127.0.0.1 --site lab-a --port 1161
+```
+
+It is a development aid only, binds to loopback, and is never imported by the application.
 
 ## Checks
 

@@ -67,7 +67,9 @@ def ready() -> dict[str, str]:
     try:
         with SessionLocal() as session:
             session.execute(text("SELECT 1"))
-        Redis.from_url(settings.redis_url).ping()
+        # In eager mode Celery runs in-process, so Redis is not a dependency.
+        if not settings.celery_task_always_eager:
+            Redis.from_url(settings.redis_url).ping()
     except Exception as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

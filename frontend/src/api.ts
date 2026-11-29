@@ -41,9 +41,12 @@ export type NetworkDevice = {
   name: string;
   site: string;
   management_address: string;
+  snmp_port: number;
   vendor: string | null;
   model: string | null;
   status: string;
+  status_detail?: string | null;
+  collector?: string;
   last_polled_at: string | null;
   interface_count: number;
 };

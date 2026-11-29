@@ -32,6 +32,15 @@ class Settings(BaseSettings):
     oidc_role_map: dict[str, str] = Field(default_factory=dict)
     oidc_scope_map: dict[str, list[str]] = Field(default_factory=dict)
     ad_write_enabled: bool = False
+    snmp_enabled: bool = False
+    snmp_username: str | None = None
+    snmp_auth_protocol: str = "sha"
+    snmp_auth_key: SecretStr | None = None
+    snmp_priv_protocol: str = "aes128"
+    snmp_priv_key: SecretStr | None = None
+    snmp_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    snmp_retries: int = Field(default=1, ge=0, le=5)
+    snmp_max_interfaces: int = Field(default=512, ge=1, le=4096)
 
     @model_validator(mode="after")
     def reject_development_secret_outside_fixture_mode(self) -> "Settings":
@@ -56,7 +65,33 @@ class Settings(BaseSettings):
         )
         if any(oidc_values) and not all(oidc_values):
             raise ValueError("OIDC metadata URL, client ID, client secret, and redirect URI are required together")
+        if self.snmp_enabled:
+            self._require_snmp_auth_priv()
         return self
+
+    def _require_snmp_auth_priv(self) -> None:
+        """Refuse to start with a partially configured collector.
+
+        The pilot runs authPriv only. There is no implicit fallback to v2c or
+        noAuthNoPriv, so a missing key is a configuration error, not a downgrade.
+        """
+        missing = [
+            name
+            for name, value in (
+                ("ADNMS_SNMP_USERNAME", self.snmp_username),
+                ("ADNMS_SNMP_AUTH_KEY", self.snmp_auth_key),
+                ("ADNMS_SNMP_PRIV_KEY", self.snmp_priv_key),
+            )
+            if not value
+        ]
+        if missing:
+            raise ValueError(f"SNMP is enabled but missing: {', '.join(missing)}")
+        for name, value in (
+            ("ADNMS_SNMP_AUTH_KEY", self.snmp_auth_key),
+            ("ADNMS_SNMP_PRIV_KEY", self.snmp_priv_key),
+        ):
+            if len(value.get_secret_value()) < 8:
+                raise ValueError(f"{name} must contain at least 8 characters")
 
 
 @lru_cache

@@ -120,14 +120,15 @@ export function NetworkPanel({ canPoll }: { canPoll: boolean }) {
 
           {device && (
             <p className="device-meta">
-              {device.model ?? "Unknown model"} · {device.management_address} ·{" "}
-              {device.interface_count} interfaces
+              {device.model ?? "Unknown model"} · {device.management_address}:
+              {device.snmp_port ?? 161} · {device.interface_count} interfaces
               {device.last_polled_at
                 ? ` · last poll ${new Date(device.last_polled_at).toLocaleTimeString([], {
                     hour: "2-digit",
                     minute: "2-digit",
                   })}`
                 : " · not polled yet"}
+              {device.status_detail ? ` · collection error: ${device.status_detail}` : ""}
             </p>
           )}
 

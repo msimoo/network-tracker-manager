@@ -1,8 +1,8 @@
 """Read-only network telemetry routes.
 
-Collection runs as a bounded poll per registered device. Until the SNMPv3 lab
-gate passes, the fixture collector supplies observations and every route
-answers 503 outside fixture mode.
+Collection runs as a bounded poll per registered device. Reads come from the
+database, so stored telemetry stays available even when a collector is
+disabled; only polling needs a working collector.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -15,8 +15,10 @@ from app.auth import require_access
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AuthSession, InterfaceSample, NetworkDevice, NetworkInterface
-from app.network_fixture import ensure_fixture, poll_device
+from app.network_collect import DeviceNotFound, poll_device_now
+from app.network_fixture import ensure_fixture, poll_device as poll_fixture_device
 from app.network_telemetry import as_utc
+from app.snmp_client import SnmpAuthorizationError, SnmpError, SnmpTimeout
 
 settings = get_settings()
 router = APIRouter(prefix="/api/v1/network", tags=["network"])
@@ -47,9 +49,12 @@ class DeviceSummary(BaseModel):
     name: str
     site: str
     management_address: str
+    snmp_port: int
     vendor: str | None
     model: str | None
     status: str
+    status_detail: str | None
+    collector: str
     last_polled_at: datetime | None
     interface_count: int
 
@@ -83,16 +88,13 @@ def _point(sample: InterfaceSample) -> SamplePoint:
     )
 
 
-def _require_collection() -> None:
-    if not settings.fixture_mode:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="SNMP collection is not configured",
-        )
-
-
 def _sites(actor: AuthSession) -> set[str]:
     return {scope.split(":", 1)[1] for scope in actor.scopes if scope.startswith("site:")}
+
+
+def _prepare(session) -> None:
+    if settings.fixture_mode:
+        ensure_fixture(session)
 
 
 def _load_device(session, actor: AuthSession, device_id: str) -> NetworkDevice:
@@ -135,10 +137,9 @@ def _latest_samples(session, interface_ids: list[str]) -> dict[str, SamplePoint]
 
 @router.get("/devices", response_model=DeviceList)
 def list_devices(actor: AuthSession = Depends(require_access("network.read"))) -> DeviceList:
-    _require_collection()
     sites = _sites(actor)
     with SessionLocal() as session:
-        ensure_fixture(session)
+        _prepare(session)
         devices = (
             session.query(NetworkDevice)
             .filter(NetworkDevice.site.in_(sites))
@@ -158,9 +159,12 @@ def list_devices(actor: AuthSession = Depends(require_access("network.read"))) -
                 name=device.name,
                 site=device.site,
                 management_address=device.management_address,
+                snmp_port=device.snmp_port,
                 vendor=device.vendor,
                 model=device.model,
                 status=device.status,
+                status_detail=device.status_detail,
+                collector=device.collector,
                 last_polled_at=as_utc(device.last_polled_at) if device.last_polled_at else None,
                 interface_count=int(counts.get(device.id, 0)),
             )
@@ -174,9 +178,8 @@ def list_interfaces(
     device_id: str,
     actor: AuthSession = Depends(require_access("network.read")),
 ) -> InterfaceList:
-    _require_collection()
     with SessionLocal() as session:
-        ensure_fixture(session)
+        _prepare(session)
         device = _load_device(session, actor, device_id)
         interfaces = (
             session.query(NetworkInterface)
@@ -210,9 +213,8 @@ def list_samples(
     limit: int = Query(default=600, ge=10, le=2000),
     actor: AuthSession = Depends(require_access("network.read")),
 ) -> SampleSeries:
-    _require_collection()
     with SessionLocal() as session:
-        ensure_fixture(session)
+        _prepare(session)
         interface = session.get(NetworkInterface, interface_id)
         if interface is None:
             raise HTTPException(
@@ -238,10 +240,44 @@ def poll_now(
     device_id: str,
     actor: AuthSession = Depends(require_access("network.poll")),
 ) -> PollResult:
-    _require_collection()
     with SessionLocal() as session:
-        ensure_fixture(session)
+        _prepare(session)
         device = _load_device(session, actor, device_id)
-        collected = poll_device(session, device.id)
-        polled_at = as_utc(device.last_polled_at) if device.last_polled_at else datetime.now(timezone.utc)
-    return PollResult(device_id=device_id, collected=collected, polled_at=polled_at)
+        collector = device.collector
+
+    if collector == "fixture":
+        if not settings.fixture_mode:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Fixture collection is not available",
+            )
+        with SessionLocal() as session:
+            collected = poll_fixture_device(session, device_id)
+            polled = session.get(NetworkDevice, device_id)
+            polled_at = (
+                as_utc(polled.last_polled_at)
+                if polled is not None and polled.last_polled_at
+                else datetime.now(timezone.utc)
+            )
+        return PollResult(device_id=device_id, collected=collected, polled_at=polled_at)
+
+    if not settings.snmp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SNMP collection is not configured",
+        )
+
+    try:
+        collected = poll_device_now(device_id)
+    except DeviceNotFound as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except SnmpTimeout as error:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(error)
+        ) from error
+    except SnmpAuthorizationError as error:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
+    except SnmpError as error:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
+
+    return PollResult(device_id=device_id, collected=collected, polled_at=datetime.now(timezone.utc))

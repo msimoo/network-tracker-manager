@@ -151,7 +151,7 @@ def ensure_fixture(session: Session) -> None:
 
     try:
         for device in FIXTURE_DEVICES:
-            session.add(NetworkDevice(status="enrolled", **device))
+            session.add(NetworkDevice(status="enrolled", collector="fixture", **device))
         session.flush()
 
         now = datetime.now(timezone.utc).replace(microsecond=0)

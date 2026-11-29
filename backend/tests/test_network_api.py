@@ -158,11 +158,38 @@ def test_unknown_interface_is_not_found() -> None:
     assert response.status_code == 404
 
 
-def test_collection_is_disabled_outside_fixture_mode(monkeypatch) -> None:
+def test_reads_still_work_without_a_collector(monkeypatch) -> None:
     authenticate()
     monkeypatch.setattr("app.network.settings.fixture_mode", False)
 
     response = client.get("/api/v1/network/devices")
+
+    assert response.status_code == 200
+    assert response.json() == {"items": []}
+
+
+def test_poll_reports_missing_snmp_configuration(monkeypatch) -> None:
+    csrf_token = authenticate()
+    with SessionLocal() as session:
+        session.add(
+            NetworkDevice(
+                id="dev-enrolled-1",
+                name="LAB-REAL-01",
+                site="lab-a",
+                management_address="10.20.0.11",
+                snmp_port=161,
+                collector="snmp",
+                status="enrolled",
+            )
+        )
+        session.commit()
+    monkeypatch.setattr("app.network.settings.fixture_mode", False)
+    monkeypatch.setattr("app.network.settings.snmp_enabled", False)
+
+    response = client.post(
+        "/api/v1/network/devices/dev-enrolled-1/poll",
+        headers={"X-CSRF-Token": csrf_token},
+    )
 
     assert response.status_code == 503
     assert response.json() == {"detail": "SNMP collection is not configured"}

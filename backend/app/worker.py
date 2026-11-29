@@ -5,7 +5,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import FixtureResult
+from app.models import FixtureResult, NetworkDevice
+from app.network_collect import poll_device_now
+from app.snmp_client import SnmpError
 
 settings = get_settings()
 celery_app = Celery("ad_nms", broker=settings.redis_url, backend=settings.redis_url)
@@ -15,6 +17,12 @@ celery_app.conf.update(
     accept_content=["json"],
     result_serializer="json",
     timezone="UTC",
+    beat_schedule={
+        "poll-network-devices": {
+            "task": "network.poll_all",
+            "schedule": 60.0,
+        }
+    },
 )
 
 
@@ -29,3 +37,32 @@ def record_fixture_result(payload: str, result_id: str | None = None) -> str:
             session.rollback()
     return fixture_id
 
+
+@celery_app.task(name="network.poll_device")
+def poll_network_device(device_id: str) -> int:
+    """Poll one enrolled device. Failures are recorded on the device row."""
+    return poll_device_now(device_id)
+
+
+@celery_app.task(name="network.poll_all")
+def poll_all_network_devices() -> dict[str, int]:
+    """Scheduled sweep over SNMP-enrolled devices.
+
+    Each device is polled independently so one unreachable switch cannot stop
+    the rest of the sweep.
+    """
+    if not settings.snmp_enabled:
+        return {}
+    with SessionLocal() as session:
+        device_ids = [
+            row[0]
+            for row in session.query(NetworkDevice.id).filter(NetworkDevice.collector == "snmp")
+        ]
+
+    collected: dict[str, int] = {}
+    for device_id in device_ids:
+        try:
+            collected[device_id] = poll_network_device(device_id)
+        except (SnmpError, OSError):
+            collected[device_id] = 0
+    return collected

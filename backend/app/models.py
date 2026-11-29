@@ -77,9 +77,13 @@ class NetworkDevice(Base):
     name: Mapped[str] = mapped_column(String(128))
     site: Mapped[str] = mapped_column(String(64), index=True)
     management_address: Mapped[str] = mapped_column(String(255))
+    snmp_port: Mapped[int] = mapped_column(Integer, default=161)
     vendor: Mapped[str | None] = mapped_column(String(64), nullable=True)
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="enrolled")
+    status_detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # "snmp" for enrolled hardware, "fixture" for the simulated lab devices.
+    collector: Mapped[str] = mapped_column(String(16), default="snmp")
     last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
