@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     oidc_role_claim: str = "groups"
     oidc_role_map: dict[str, str] = Field(default_factory=dict)
     oidc_scope_map: dict[str, list[str]] = Field(default_factory=dict)
+    ad_write_enabled: bool = False
 
     @model_validator(mode="after")
     def reject_development_secret_outside_fixture_mode(self) -> "Settings":

@@ -1,6 +1,8 @@
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from kombu.exceptions import OperationalError
 from pydantic import BaseModel, Field
 from redis import Redis
@@ -31,6 +33,26 @@ app.include_router(ad_router)
 
 class FixtureJobRequest(BaseModel):
     payload: str = Field(min_length=1, max_length=255)
+
+
+@app.exception_handler(RequestValidationError)
+async def sanitized_validation_errors(
+    request: Request, error: RequestValidationError
+) -> JSONResponse:
+    """Return validation failures without echoing submitted values.
+
+    FastAPI includes the offending input in each error by default, which would
+    place request secrets such as a new password in the response body.
+    """
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "detail": [
+                {"type": item["type"], "loc": list(item["loc"]), "msg": item["msg"]}
+                for item in error.errors()
+            ]
+        },
+    )
 
 
 @app.get("/health/live")

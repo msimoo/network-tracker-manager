@@ -1,0 +1,125 @@
+export type CurrentUser = {
+  subject: string;
+  display_name: string;
+  role: string;
+  scopes: string[];
+};
+
+export type DirectoryObject = {
+  id: string;
+  parent_id: string | null;
+  object_type: "ou" | "user" | "computer";
+  name: string;
+  distinguished_name: string;
+  account_locked: boolean | null;
+};
+
+export type DirectoryPage = {
+  items: DirectoryObject[];
+  next_cursor: string | null;
+};
+
+export type OperationResult = {
+  operation_id: string;
+  target_id: string;
+  action: "reset_password" | "unlock";
+  outcome: "succeeded" | "failed" | "rejected";
+  detail_code: string | null;
+  deduplicated: boolean;
+};
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+function csrfToken(): string {
+  const prefix = "adnms_csrf=";
+  const cookie = document.cookie.split("; ").find((value) => value.startsWith(prefix));
+  return cookie ? decodeURIComponent(cookie.slice(prefix.length)) : "";
+}
+
+function newRequestKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID().replaceAll("-", "");
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  const headers = new Headers(init.headers);
+  if (init.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (method !== "GET" && method !== "HEAD") {
+    headers.set("X-CSRF-Token", csrfToken());
+  }
+  const response = await fetch(path, { credentials: "same-origin", ...init, headers });
+  if (!response.ok) {
+    let detail = "Request failed";
+    try {
+      const body = (await response.json()) as { detail?: unknown };
+      if (typeof body.detail === "string") {
+        detail = body.detail;
+      }
+    } catch {
+      // Keep the generic message when the body is not JSON.
+    }
+    throw new ApiError(response.status, detail);
+  }
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return (await response.json()) as T;
+}
+
+export const api = {
+  me: () => request<CurrentUser>("/api/v1/auth/me"),
+
+  signInLocally: (role: "helpdesk" | "platform_admin") =>
+    request<{ csrf_token: string }>("/api/v1/auth/dev-session", {
+      method: "POST",
+      body: JSON.stringify({
+        role,
+        scopes: role === "platform_admin" ? ["fixture:local", "ou:pilot"] : ["ou:pilot"],
+      }),
+    }),
+
+  signOut: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
+
+  listChildren: (parentId: string | null, cursor?: string | null) => {
+    const params = new URLSearchParams();
+    if (parentId) {
+      params.set("parent_id", parentId);
+    }
+    if (cursor) {
+      params.set("cursor", cursor);
+    }
+    const query = params.toString();
+    return request<DirectoryPage>(`/api/v1/ad/objects${query ? `?${query}` : ""}`);
+  },
+
+  resetPassword: (targetId: string, newPassword: string) =>
+    request<OperationResult>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/reset-password`, {
+      method: "POST",
+      body: JSON.stringify({ request_key: newRequestKey(), new_password: newPassword }),
+    }),
+
+  unlock: (targetId: string) =>
+    request<OperationResult>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/unlock`, {
+      method: "POST",
+      body: JSON.stringify({ request_key: newRequestKey() }),
+    }),
+
+  runFixtureJob: () =>
+    request<{ job_id: string }>("/api/v1/fixtures/jobs", {
+      method: "POST",
+      body: JSON.stringify({ payload: "browser-demo" }),
+    }),
+};

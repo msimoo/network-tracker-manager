@@ -1,12 +1,10 @@
 from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
+from app.db_base import Base
 
-
-class Base(DeclarativeBase):
-    pass
-
+__all__ = ["Base", "SessionLocal", "engine"]
 
 database_url = get_settings().database_url
 engine_options: dict[str, object] = {"pool_pre_ping": True}
@@ -20,4 +18,3 @@ if database_url.startswith("sqlite"):
 
 engine = create_engine(database_url, **engine_options)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
-

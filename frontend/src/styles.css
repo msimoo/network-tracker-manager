@@ -12,9 +12,13 @@ body {
 }
 
 main {
-  width: min(720px, calc(100% - 48px));
+  width: min(960px, calc(100% - 48px));
   margin: 0 auto;
-  padding: 96px 0;
+  padding: 72px 0;
+}
+
+section + section {
+  margin-top: 24px;
 }
 
 .eyebrow {
@@ -132,4 +136,136 @@ button:focus-visible,
   font-weight: 700;
   text-transform: uppercase;
 }
+
+.tree {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree .tree {
+  margin-top: 6px;
+}
+
+.node {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: #0b1725;
+}
+
+.tree .tree .node {
+  background: #0d1b2b;
+}
+
+.tree-toggle {
+  padding: 0;
+  border: 0;
+  color: #e8eef5;
+  background: none;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree-toggle:focus-visible,
+.tree-toggle:hover {
+  color: #6ee7b7;
+}
+
+.node-name {
+  font-weight: 600;
+}
+
+.node-type {
+  color: #7f91a7;
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.badge {
+  padding: 2px 8px;
+  border: 1px solid #2c6b53;
+  border-radius: 999px;
+  color: #6ee7b7;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.badge.locked {
+  border-color: #7c4a2a;
+  color: #fbbf7a;
+}
+
+.row-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+button.small {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+
+.empty {
+  padding: 12px;
+  color: #7f91a7;
+  font-size: 0.85rem;
+}
+
+.reset-form {
+  margin-top: 24px;
+  padding: 20px;
+  border: 1px solid #2f4762;
+  border-radius: 12px;
+  background: #0b1725;
+}
+
+.reset-form h3 {
+  margin: 0 0 6px;
+}
+
+.reset-form p {
+  margin: 0 0 16px;
+  color: #a9b7c8;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.reset-form label {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 14px;
+  color: #c6d3e2;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.reset-form input {
+  padding: 10px 12px;
+  border: 1px solid #33485f;
+  border-radius: 8px;
+  color: #e8eef5;
+  background: #09111c;
+  font: inherit;
+}
+
+.reset-form input:focus-visible {
+  outline: 2px solid #6ee7b7;
+  outline-offset: 1px;
+}
+
+.hint {
+  color: #7f91a7 !important;
+  font-size: 0.78rem !important;
+}
+
 

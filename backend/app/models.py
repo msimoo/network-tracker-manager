@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import DateTime, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base
+from app.db_base import Base
 
 
 class FixtureResult(Base):
@@ -27,6 +27,33 @@ class AuthSession(Base):
     csrf_digest: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class AdOperation(Base):
+    """Durable intent and outcome for a single scoped directory write.
+
+    The record exists before the write is attempted, so a crash mid-flight
+    leaves an ``intent_recorded`` row for reconciliation instead of an
+    unrecorded external change. ``request_key`` gives duplicate-submission
+    protection. No credential material is ever stored here.
+    """
+
+    __tablename__ = "ad_operations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    request_key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    actor_subject: Mapped[str] = mapped_column(String(255), index=True)
+    action: Mapped[str] = mapped_column(String(64))
+    target_id: Mapped[str] = mapped_column(String(64))
+    target_dn: Mapped[str] = mapped_column(String(512))
+    outcome: Mapped[str] = mapped_column(String(32))
+    detail_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 

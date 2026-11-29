@@ -15,7 +15,19 @@ Fixture jobs are available only while `ADNMS_FIXTURE_MODE=true`. Real AD, WinRM,
 
 Local fixture mode exposes `POST /api/v1/auth/dev-session` for browser testing. Keep fixture mode disabled outside a developer workstation. Production login requires all OIDC settings shown in `.env.example`, a random state secret of at least 32 characters, and organization group-to-role and group-to-scope mappings.
 
-The Vite development server proxies `/api` to `http://127.0.0.1:8010`. Open `http://127.0.0.1:5173`, choose **Local fixture sign-in**, and run the protected fixture job from the dashboard.
+The Vite development server proxies `/api` to `http://127.0.0.1:8010`. Open `http://127.0.0.1:5173`, choose **Local fixture sign-in**, and browse the fixture directory or run the protected fixture job from the dashboard.
+
+## Active Directory module
+
+Fixture mode serves one lab tree: `AD-NMS Lab` → `Pilot Users`, `Pilot Computers`, `Legacy Users`. `Pilot Users` holds a locked and an unlocked test account; `Legacy Users` is outside the `ou:pilot` scope so denial paths can be exercised from the UI.
+
+| Route | Notes |
+|---|---|
+| `GET /api/v1/ad/objects` | Cursor-paginated children of an OU, filtered to the caller's scopes |
+| `POST /api/v1/ad/users/{id}/unlock` | Requires `ad.user.unlock`, CSRF, and a target inside scope |
+| `POST /api/v1/ad/users/{id}/reset-password` | Requires `ad.user.reset`; the password is used once and never stored |
+
+Both write routes take a `request_key`, record intent before touching the directory, and return the prior result for a duplicate submission. LDAPS is not wired yet: outside fixture mode the directory module answers 503, and `ADNMS_AD_WRITE_ENABLED` gates the write routes until the lab transport and delegation checks in `docs/lab-inventory.md` pass.
 
 ## Checks
 

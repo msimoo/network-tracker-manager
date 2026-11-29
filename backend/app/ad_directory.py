@@ -1,0 +1,225 @@
+"""Server-side directory access for the Active Directory module.
+
+The fixture directory returns the same record shapes the LDAPS adapter will
+return, so scope checks, helpdesk writes, audit ordering, and the UI can be
+exercised before the lab gate passes. Real directory access stays disabled
+until the LDAPS transport and delegation evidence in ``docs/lab-inventory.md``
+is signed off.
+"""
+
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from threading import Lock
+from typing import Literal, Protocol
+
+from app.config import get_settings
+
+ObjectType = Literal["ou", "user", "computer"]
+
+
+class DirectoryError(Exception):
+    """Directory failure that maps to a safe, sanitized API response."""
+
+
+class TargetNotFound(DirectoryError):
+    pass
+
+
+class PasswordPolicyRejected(DirectoryError):
+    pass
+
+
+class DirectoryUnavailable(DirectoryError):
+    pass
+
+
+@dataclass(frozen=True)
+class DirectoryRecord:
+    """A directory object summary plus the scope it belongs to.
+
+    ``scope`` is resolved server-side from the object's DN. It is never
+    supplied by the caller.
+    """
+
+    id: str
+    parent_id: str | None
+    object_type: ObjectType
+    name: str
+    distinguished_name: str
+    scope: str | None = None
+    account_locked: bool | None = None
+
+
+class Directory(Protocol):
+    def list_children(self, parent_id: str | None) -> list[DirectoryRecord]: ...
+
+    def get(self, object_id: str) -> DirectoryRecord: ...
+
+    def reset_password(self, record: DirectoryRecord, new_password: str) -> None: ...
+
+    def unlock(self, record: DirectoryRecord) -> bool: ...
+
+
+def check_password_policy(password: str) -> None:
+    """Reject passwords that cannot satisfy the pilot domain policy.
+
+    Only the outcome is reported. The candidate password is never logged,
+    echoed, or persisted.
+    """
+    if len(password) < 12:
+        raise PasswordPolicyRejected("Password does not meet the domain password policy")
+    if not any(character.islower() for character in password):
+        raise PasswordPolicyRejected("Password does not meet the domain password policy")
+    if not any(character.isupper() for character in password):
+        raise PasswordPolicyRejected("Password does not meet the domain password policy")
+    if not any(character.isdigit() for character in password):
+        raise PasswordPolicyRejected("Password does not meet the domain password policy")
+
+
+def _seed_records() -> dict[str, DirectoryRecord]:
+    lab_dn = "OU=AD-NMS Lab,DC=example,DC=test"
+    users_dn = f"OU=Pilot Users,{lab_dn}"
+    computers_dn = f"OU=Pilot Computers,{lab_dn}"
+    legacy_dn = f"OU=Legacy Users,{lab_dn}"
+    return {
+        "00000000-0000-0000-0000-000000000100": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000100",
+            parent_id=None,
+            object_type="ou",
+            name="AD-NMS Lab",
+            distinguished_name=lab_dn,
+        ),
+        "00000000-0000-0000-0000-000000000101": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000101",
+            parent_id="00000000-0000-0000-0000-000000000100",
+            object_type="ou",
+            name="Pilot Users",
+            distinguished_name=users_dn,
+            scope="ou:pilot",
+        ),
+        "00000000-0000-0000-0000-000000000102": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000102",
+            parent_id="00000000-0000-0000-0000-000000000100",
+            object_type="ou",
+            name="Pilot Computers",
+            distinguished_name=computers_dn,
+            scope="ou:pilot",
+        ),
+        "00000000-0000-0000-0000-000000000103": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000103",
+            parent_id="00000000-0000-0000-0000-000000000100",
+            object_type="ou",
+            name="Legacy Users",
+            distinguished_name=legacy_dn,
+            scope="ou:legacy",
+        ),
+        "00000000-0000-0000-0000-000000000201": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000201",
+            parent_id="00000000-0000-0000-0000-000000000101",
+            object_type="user",
+            name="Alice Helpdesk Test",
+            distinguished_name=f"CN=Alice Helpdesk Test,{users_dn}",
+            scope="ou:pilot",
+            account_locked=True,
+        ),
+        "00000000-0000-0000-0000-000000000202": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000202",
+            parent_id="00000000-0000-0000-0000-000000000101",
+            object_type="user",
+            name="Bob Warehouse",
+            distinguished_name=f"CN=Bob Warehouse,{users_dn}",
+            scope="ou:pilot",
+            account_locked=False,
+        ),
+        "00000000-0000-0000-0000-000000000301": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000301",
+            parent_id="00000000-0000-0000-0000-000000000102",
+            object_type="computer",
+            name="LAB-CLIENT-01",
+            distinguished_name=f"CN=LAB-CLIENT-01,{computers_dn}",
+            scope="ou:pilot",
+        ),
+        "00000000-0000-0000-0000-000000000302": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000302",
+            parent_id="00000000-0000-0000-0000-000000000102",
+            object_type="computer",
+            name="LAB-CLIENT-02",
+            distinguished_name=f"CN=LAB-CLIENT-02,{computers_dn}",
+            scope="ou:pilot",
+        ),
+        "00000000-0000-0000-0000-000000000401": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000401",
+            parent_id="00000000-0000-0000-0000-000000000103",
+            object_type="user",
+            name="Carol Legacy",
+            distinguished_name=f"CN=Carol Legacy,{legacy_dn}",
+            scope="ou:legacy",
+            account_locked=True,
+        ),
+    }
+
+
+class FixtureDirectory:
+    """In-memory directory used only while ``ADNMS_FIXTURE_MODE`` is enabled."""
+
+    def __init__(self) -> None:
+        self._records = _seed_records()
+        self._lock = Lock()
+
+    def list_children(self, parent_id: str | None) -> list[DirectoryRecord]:
+        return [record for record in self._records.values() if record.parent_id == parent_id]
+
+    def get(self, object_id: str) -> DirectoryRecord:
+        try:
+            return self._records[object_id]
+        except KeyError as error:
+            raise TargetNotFound("Directory object not found") from error
+
+    def reset_password(self, record: DirectoryRecord, new_password: str) -> None:
+        self._require_user(record)
+        check_password_policy(new_password)
+        # A password reset does not clear an account lockout in Active Directory.
+        with self._lock:
+            self._records[record.id] = replace(self._records[record.id])
+
+    def unlock(self, record: DirectoryRecord) -> bool:
+        self._require_user(record)
+        with self._lock:
+            current = self._records[record.id]
+            if not current.account_locked:
+                return False
+            self._records[record.id] = replace(current, account_locked=False)
+            return True
+
+    @staticmethod
+    def _require_user(record: DirectoryRecord) -> None:
+        if record.object_type != "user":
+            raise TargetNotFound("Directory object is not a user account")
+
+
+class DisabledDirectory:
+    """Stands in for LDAPS until the lab transport gate passes."""
+
+    def list_children(self, parent_id: str | None) -> list[DirectoryRecord]:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
+    def get(self, object_id: str) -> DirectoryRecord:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
+    def reset_password(self, record: DirectoryRecord, new_password: str) -> None:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
+    def unlock(self, record: DirectoryRecord) -> bool:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
+
+@lru_cache
+def get_directory() -> Directory:
+    if get_settings().fixture_mode:
+        return FixtureDirectory()
+    return DisabledDirectory()
+
+
+def reset_directory() -> None:
+    """Drop cached state. Tests call this between cases."""
+    get_directory.cache_clear()
