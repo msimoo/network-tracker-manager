@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${ADNMS_POSTGRES_DB:-ad_nms}
+      POSTGRES_USER: ad_nms_admin
+      POSTGRES_PASSWORD: ${ADNMS_POSTGRES_ADMIN_PASSWORD:-local-admin-only}
+      ADNMS_MIGRATION_PASSWORD: ${ADNMS_MIGRATION_PASSWORD:-local-migration-only}
+      ADNMS_RUNTIME_PASSWORD: ${ADNMS_RUNTIME_PASSWORD:-local-runtime-only}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ad_nms_admin -d ${ADNMS_POSTGRES_DB:-ad_nms}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./ops/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+volumes:
+  postgres-data:
+  redis-data:
+
