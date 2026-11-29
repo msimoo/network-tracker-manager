@@ -21,13 +21,14 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "viewer": {"read", "ad.read", "endpoint.read", "network.read"},
     "helpdesk": {"read", "ad.read", "ad.user.reset", "ad.user.unlock"},
     "endpoint_operator": {"read", "endpoint.read", "endpoint.change"},
-    "network_operator": {"read", "network.read", "network.change.request"},
-    "network_approver": {"read", "network.change.approve"},
+    "network_operator": {"read", "network.read", "network.poll", "network.change.request"},
+    "network_approver": {"read", "network.read", "network.change.approve"},
     "platform_admin": {
         "read",
         "ad.read",
         "endpoint.read",
         "network.read",
+        "network.poll",
         "fixture.run",
         "platform.configure",
     },
@@ -197,6 +198,7 @@ def me(session: AuthSession = Depends(get_current_session)) -> dict[str, object]
         "display_name": session.display_name,
         "role": session.role,
         "scopes": session.scopes,
+        "permissions": sorted(ROLE_PERMISSIONS.get(session.role, set())),
         "expires_at": session.expires_at,
     }
 

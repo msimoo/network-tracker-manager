@@ -1,6 +1,16 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import DateTime, JSON, String
+from sqlalchemy import (
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    JSON,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db_base import Base
@@ -56,6 +66,68 @@ class AdOperation(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
+
+
+class NetworkDevice(Base):
+    """A registered switch or router enrolled for read-only polling."""
+
+    __tablename__ = "network_devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    site: Mapped[str] = mapped_column(String(64), index=True)
+    management_address: Mapped[str] = mapped_column(String(255))
+    vendor: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="enrolled")
+    last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class NetworkInterface(Base):
+    """A physical port with its stable SNMP identity and local classification."""
+
+    __tablename__ = "network_interfaces"
+    __table_args__ = (UniqueConstraint("device_id", "if_index", name="uq_network_interfaces_device_index"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    device_id: Mapped[str] = mapped_column(
+        ForeignKey("network_devices.id", ondelete="CASCADE"), index=True
+    )
+    if_index: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    admin_status: Mapped[str] = mapped_column(String(16), default="up")
+    oper_status: Mapped[str] = mapped_column(String(16), default="up")
+    speed_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Access, uplink, trunk, server, hypervisor or unknown. Later switch actions
+    # may only target ports classified as access.
+    classification: Mapped[str] = mapped_column(String(32), default="unknown")
+
+
+class InterfaceSample(Base):
+    """One counter observation for one interface.
+
+    Octet counts use ``numeric(20, 0)`` so the full unsigned 64-bit counter
+    range fits. ``quality`` explains why a rate is absent rather than leaving
+    a zero in the chart. The unique key makes re-delivered polls idempotent.
+    """
+
+    __tablename__ = "interface_samples"
+    __table_args__ = (
+        UniqueConstraint("interface_id", "collected_at", name="uq_interface_samples_point"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    interface_id: Mapped[str] = mapped_column(
+        ForeignKey("network_interfaces.id", ondelete="CASCADE"), index=True
+    )
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    in_octets: Mapped[Decimal] = mapped_column(Numeric(20, 0))
+    out_octets: Mapped[Decimal] = mapped_column(Numeric(20, 0))
+    uptime_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    in_mbps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    out_mbps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    quality: Mapped[str] = mapped_column(String(24))
 
 
 class AuditEvent(Base):

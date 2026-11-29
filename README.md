@@ -29,6 +29,21 @@ Fixture mode serves one lab tree: `AD-NMS Lab` → `Pilot Users`, `Pilot Compute
 
 Both write routes take a `request_key`, record intent before touching the directory, and return the prior result for a duplicate submission. LDAPS is not wired yet: outside fixture mode the directory module answers 503, and `ADNMS_AD_WRITE_ENABLED` gates the write routes until the lab transport and delegation checks in `docs/lab-inventory.md` pass.
 
+## Network telemetry module
+
+Fixture mode enrolls two switches — `LAB-CORE-01` in `site:lab-a` and `LAB-ACCESS-02` in `site:lab-b` — with 39 minutes of seeded history. The history deliberately contains one collection gap and one agent restart so the quality flags and chart gaps can be reviewed without lab hardware.
+
+| Route | Notes |
+|---|---|
+| `GET /api/v1/network/devices` | Devices inside the caller's `site:` scopes |
+| `GET /api/v1/network/devices/{id}/interfaces` | Ports with classification, speed, and the latest derived rate |
+| `GET /api/v1/network/interfaces/{id}/samples?minutes=` | Bounded series with per-point quality flags |
+| `POST /api/v1/network/devices/{id}/poll` | Fixture collector; requires `network.poll` |
+
+A rate is `8 × octet delta ÷ actual elapsed seconds ÷ 1,000,000`. Octet counts use `numeric(20,0)` so the full unsigned 64-bit counter range fits. A point is suppressed rather than zeroed when the observation is a baseline, a duplicate timestamp, out of order, beyond the 300-second gap threshold, or after a counter or uptime regression — the UI draws a gap instead of a misleading line.
+
+SNMPv3 collection is not wired yet: outside fixture mode these routes answer 503.
+
 ## Checks
 
 ```powershell

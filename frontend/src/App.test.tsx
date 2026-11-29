@@ -13,6 +13,15 @@ const USER = {
   display_name: "Fixture User",
   role: "helpdesk",
   scopes: ["ou:pilot"],
+  permissions: ["read", "ad.read", "ad.user.reset", "ad.user.unlock"],
+};
+
+const NETWORK_USER = {
+  subject: "network-user",
+  display_name: "Network Operator",
+  role: "platform_admin",
+  scopes: ["site:lab-a"],
+  permissions: ["read", "network.read", "network.poll"],
 };
 
 const LAB = {
@@ -94,6 +103,64 @@ function directory(locked: boolean): Handler {
 async function expandPilotUsers() {
   fireEvent.click(await screen.findByRole("button", { name: /AD-NMS Lab/ }));
   fireEvent.click(await screen.findByRole("button", { name: /Pilot Users/ }));
+}
+
+const NETWORK_POINTS = [
+  { collected_at: "2026-11-30T00:00:00Z", in_mbps: 96.4, out_mbps: 40.2, quality: "baseline" },
+  { collected_at: "2026-11-30T00:01:00Z", in_mbps: 104.8, out_mbps: 44.1, quality: "ok" },
+  { collected_at: "2026-11-30T00:02:00Z", in_mbps: 118.2, out_mbps: 48.7, quality: "ok" },
+  { collected_at: "2026-11-30T00:08:00Z", in_mbps: null, out_mbps: null, quality: "gap" },
+  { collected_at: "2026-11-30T00:09:00Z", in_mbps: 140.0, out_mbps: 60.0, quality: "ok" },
+];
+
+const NETWORK_DEVICE = {
+  id: "d1",
+  name: "LAB-CORE-01",
+  site: "lab-a",
+  management_address: "10.20.0.11",
+  vendor: "Cisco",
+  model: "Catalyst 9300",
+  status: "enrolled",
+  last_polled_at: null,
+  interface_count: 3,
+};
+
+const UPLINK = {
+  id: "i48",
+  device_id: "d1",
+  name: "Gi1/0/48",
+  if_index: 48,
+  description: "Uplink to distribution",
+  admin_status: "up",
+  oper_status: "up",
+  speed_mbps: 10000,
+  classification: "uplink",
+  latest: NETWORK_POINTS[4],
+};
+
+function networkHandler(): Handler {
+  return (url, init) => {
+    if (url.includes("/auth/me")) {
+      return jsonResponse(NETWORK_USER);
+    }
+    if (url.includes("/poll") && init?.method === "POST") {
+      return jsonResponse({
+        device_id: "d1",
+        collected: 3,
+        polled_at: "2026-11-30T00:10:00Z",
+      });
+    }
+    if (url.includes("/samples")) {
+      return jsonResponse({ interface_id: "i48", points: NETWORK_POINTS });
+    }
+    if (url.includes("/interfaces")) {
+      return jsonResponse({ device_id: "d1", items: [UPLINK] });
+    }
+    if (url.endsWith("/network/devices")) {
+      return jsonResponse({ items: [NETWORK_DEVICE] });
+    }
+    return jsonResponse({ detail: "Not found" }, 404);
+  };
 }
 
 afterEach(() => {
@@ -250,5 +317,33 @@ describe("App", () => {
     expect(
       await screen.findByText("Password does not meet the domain password policy"),
     ).toBeInTheDocument();
+  });
+
+  it("shows interface rates and a traffic chart that keeps gaps visible", async () => {
+    stubFetch(networkHandler());
+
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "Gi1/0/48" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("img", {
+        name: /Gi1\/0\/48: inbound and outbound traffic, peak 140.0 Mbps/,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/1 gap/)).toBeInTheDocument();
+    expect(screen.getByText("LAB-CORE-01 · lab-a")).toBeInTheDocument();
+  });
+
+  it("polls the selected device and refreshes the series", async () => {
+    const fetchMock = stubFetch(networkHandler());
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Poll now" }));
+
+    expect(
+      await screen.findByText("Polled LAB-CORE-01: 3 interface sample(s)"),
+    ).toBeInTheDocument();
+    const pollCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/poll"));
+    expect(pollCall?.[1]?.method).toBe("POST");
   });
 });

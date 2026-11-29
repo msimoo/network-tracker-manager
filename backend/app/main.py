@@ -16,6 +16,7 @@ from app.auth import require_access, router as auth_router
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AuthSession
+from app.network import router as network_router
 from app.worker import record_fixture_result
 
 settings = get_settings()
@@ -29,6 +30,7 @@ app.add_middleware(
 )
 app.include_router(auth_router)
 app.include_router(ad_router)
+app.include_router(network_router)
 
 
 class FixtureJobRequest(BaseModel):

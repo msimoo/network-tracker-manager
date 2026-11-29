@@ -3,6 +3,7 @@ export type CurrentUser = {
   display_name: string;
   role: string;
   scopes: string[];
+  permissions: string[];
 };
 
 export type DirectoryObject = {
@@ -26,6 +27,38 @@ export type OperationResult = {
   outcome: "succeeded" | "failed" | "rejected";
   detail_code: string | null;
   deduplicated: boolean;
+};
+
+export type SamplePoint = {
+  collected_at: string;
+  in_mbps: number | null;
+  out_mbps: number | null;
+  quality: string;
+};
+
+export type NetworkDevice = {
+  id: string;
+  name: string;
+  site: string;
+  management_address: string;
+  vendor: string | null;
+  model: string | null;
+  status: string;
+  last_polled_at: string | null;
+  interface_count: number;
+};
+
+export type NetworkInterface = {
+  id: string;
+  device_id: string;
+  name: string;
+  if_index: number;
+  description: string | null;
+  admin_status: string;
+  oper_status: string;
+  speed_mbps: number | null;
+  classification: string;
+  latest: SamplePoint | null;
 };
 
 export class ApiError extends Error {
@@ -87,7 +120,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({
         role,
-        scopes: role === "platform_admin" ? ["fixture:local", "ou:pilot"] : ["ou:pilot"],
+        scopes:
+          role === "platform_admin"
+            ? ["fixture:local", "ou:pilot", "site:lab-a", "site:lab-b"]
+            : ["ou:pilot"],
       }),
     }),
 
@@ -122,4 +158,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ payload: "browser-demo" }),
     }),
+
+  devices: () => request<{ items: NetworkDevice[] }>("/api/v1/network/devices"),
+
+  interfaces: (deviceId: string) =>
+    request<{ device_id: string; items: NetworkInterface[] }>(
+      `/api/v1/network/devices/${encodeURIComponent(deviceId)}/interfaces`,
+    ),
+
+  samples: (interfaceId: string, minutes = 60) =>
+    request<{ interface_id: string; points: SamplePoint[] }>(
+      `/api/v1/network/interfaces/${encodeURIComponent(interfaceId)}/samples?minutes=${minutes}`,
+    ),
+
+  poll: (deviceId: string) =>
+    request<{ device_id: string; collected: number; polled_at: string }>(
+      `/api/v1/network/devices/${encodeURIComponent(deviceId)}/poll`,
+      { method: "POST" },
+    ),
 };

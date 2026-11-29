@@ -268,4 +268,126 @@ button.small {
   font-size: 0.78rem !important;
 }
 
+.panel p {
+  margin: 0 0 16px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+  margin: 8px 0 14px;
+}
+
+.controls label {
+  display: grid;
+  gap: 6px;
+  color: #7f91a7;
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+select {
+  padding: 9px 12px;
+  border: 1px solid #33485f;
+  border-radius: 8px;
+  color: #e8eef5;
+  background: #09111c;
+  font: inherit;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.device-meta {
+  color: #7f91a7;
+  font-size: 0.85rem;
+}
+
+table.interfaces {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+table.interfaces th {
+  padding: 8px 10px;
+  border-bottom: 1px solid #26364a;
+  color: #7f91a7;
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+table.interfaces td {
+  padding: 9px 10px;
+  border-bottom: 1px solid #17273a;
+}
+
+table.interfaces tr.selected td {
+  background: #0d1b2b;
+}
+
+button.link {
+  padding: 0;
+  border: 0;
+  color: #6ee7b7;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.link[aria-pressed="true"] {
+  text-decoration: underline;
+}
+
+.badge.muted {
+  border-color: #33485f;
+  color: #7f91a7;
+}
+
+.panel h3 {
+  margin: 28px 0 4px;
+}
+
+.chart {
+  margin: 12px 0 0;
+}
+
+.chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid #1f3047;
+  border-radius: 10px;
+  background: #0b1725;
+}
+
+.chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  color: #7f91a7;
+  font-size: 0.78rem;
+}
+
+.legend {
+  display: flex;
+  gap: 14px;
+}
+
+.legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+
 
