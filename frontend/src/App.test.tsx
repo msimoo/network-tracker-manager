@@ -37,6 +37,9 @@ const ADMIN = {
     "endpoint.read",
     "network.configure",
     "platform.configure",
+    "alert.read",
+    "alert.manage",
+    "alert.configure",
     "fixture.run",
   ],
 };
@@ -222,6 +225,81 @@ const INVENTORY = {
   ],
 };
 
+const ALERT = {
+  id: "alert-1",
+  rule_key: "port_down",
+  severity: "critical",
+  state: "open",
+  subject_type: "interface",
+  subject_id: UPLINK,
+  subject_label: "LAB-CORE-01 Gi1/0/48",
+  site: "lab-a",
+  summary: "Gi1/0/48 on LAB-CORE-01 has no link",
+  detail: null,
+  value: null,
+  threshold: null,
+  occurrences: 3,
+  first_seen: "2026-11-30T00:00:00Z",
+  last_seen: "2026-11-30T00:14:00Z",
+  acknowledged_by: null,
+  acknowledged_at: null,
+  resolved_by: null,
+  resolved_at: null,
+  resolution: null,
+};
+
+const ALERTS = {
+  counts: { open: 1, acknowledged: 0, critical: 1, warning: 0 },
+  items: [ALERT],
+};
+
+const ALERT_RULES = {
+  items: [
+    {
+      key: "port_down",
+      label: "Port down",
+      description: "A port that is administratively up has no link.",
+      severity: "warning",
+      threshold: null,
+      unit: null,
+      enabled: true,
+    },
+    {
+      key: "port_utilisation",
+      label: "Port utilisation",
+      description: "Inbound throughput as a percentage of link speed.",
+      severity: "warning",
+      threshold: 85,
+      unit: "percent",
+      enabled: true,
+    },
+  ],
+};
+
+const CREDENTIALS = {
+  configured: true,
+  items: [
+    {
+      id: "cred-1",
+      name: "lab-profile",
+      username: "adnms-probe",
+      auth_protocol: "sha",
+      priv_protocol: "aes128",
+      device_count: 1,
+    },
+  ],
+};
+
+const DRIFT = {
+  endpoint_id: "ep-1",
+  current_at: "2026-11-30T00:10:00Z",
+  baseline_at: "2026-11-23T00:10:00Z",
+  added: [{ name: "New Tool", version: "2.0", publisher: "Vendor", registry_view: "64" }],
+  removed: [{ name: "Old Tool", version: "1.0", publisher: "Vendor", registry_view: "64" }],
+  upgraded: [{ name: "7-Zip", from_version: "22.00", to_version: "23.01" }],
+  unchanged: 1,
+};
+
 const STATUS = {
   integrations: [
     { key: "ad", label: "Active Directory", mode: "fixture", ready: true, detail: "In-memory fixture tree; no domain controller is contacted" },
@@ -370,6 +448,46 @@ function makeApi(options: {
       return jsonResponse({ items: [DEVICE] });
     }
     if (url.includes("/audit/events")) return jsonResponse({ items: EVENTS });
+    if (url.endsWith("/alerts/summary")) return jsonResponse({ counts: ALERTS.counts });
+    if (url.includes("/alerts/rules/") && method === "PATCH") {
+      const patch = JSON.parse(String(init?.body ?? "{}"));
+      const rule = ALERT_RULES.items.find((item) => url.includes(item.key)) ?? ALERT_RULES.items[0];
+      return jsonResponse({ ...rule, ...patch });
+    }
+    if (url.endsWith("/alerts/rules")) return jsonResponse(ALERT_RULES);
+    if (url.includes("/alerts/") && url.includes("/acknowledge")) {
+      return jsonResponse({
+        ...ALERT,
+        state: "acknowledged",
+        acknowledged_by: options.user.subject,
+      });
+    }
+    if (url.includes("/alerts/") && url.includes("/resolve")) {
+      return jsonResponse({ ...ALERT, state: "resolved", resolution: "manual" });
+    }
+    if (url.includes("/alerts/sweep")) return jsonResponse({ counts: ALERTS.counts });
+    if (url.includes("/alerts?")) return jsonResponse(ALERTS);
+    if (url.endsWith("/network/credentials") && method === "GET") {
+      return jsonResponse(CREDENTIALS);
+    }
+    if (url.endsWith("/network/credentials") && method === "POST") {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      return jsonResponse(
+        {
+          id: "cred-2",
+          name: body.name,
+          username: body.username,
+          auth_protocol: body.auth_protocol,
+          priv_protocol: body.priv_protocol,
+          device_count: 0,
+        },
+        201,
+      );
+    }
+    if (url.includes("/network/credentials/") && method === "DELETE") {
+      return emptyResponse(204);
+    }
+    if (url.includes("/drift")) return jsonResponse(DRIFT);
     if (url.includes("/ad/stale-candidates")) return jsonResponse(CANDIDATES);
     if (url.endsWith("/api/v1/status")) return jsonResponse(STATUS);
     if (url.includes("/enable") && method === "POST") {
@@ -649,8 +767,9 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Endpoints" }));
 
     expect(await screen.findByRole("button", { name: "LAB-CLIENT-01" })).toBeInTheDocument();
-    expect(await screen.findByText("7-Zip")).toBeInTheDocument();
-    expect(screen.getByText("Microsoft Edge")).toBeInTheDocument();
+    // 7-Zip appears in the software list and again in the drift panel.
+    expect(await screen.findByText("Microsoft Edge")).toBeInTheDocument();
+    expect(screen.getAllByText("7-Zip").length).toBeGreaterThan(0);
     expect(screen.getByText("2 apps")).toBeInTheDocument();
   });
 
@@ -813,6 +932,101 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cancel plan" }));
 
     expect(await screen.findByText("Plan cancelled. No account was changed.")).toBeInTheDocument();
+  });
+
+  it("badges the rail with the number of active alerts", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+
+    expect(await screen.findByLabelText("1 active alerts")).toBeInTheDocument();
+  });
+
+  it("shows the alert queue and acknowledges an episode", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Alerts/ }));
+
+    expect(
+      await screen.findByText("Gi1/0/48 on LAB-CORE-01 has no link"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("critical")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Acknowledge LAB-CORE-01 Gi1/0/48" }));
+
+    expect(
+      await screen.findByText("Acknowledged LAB-CORE-01 Gi1/0/48."),
+    ).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([url]) => String(url).includes("/acknowledge"));
+    expect(call?.[1]?.method).toBe("POST");
+  });
+
+  it("resolves an alert from the queue", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Alerts/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Resolve LAB-CORE-01 Gi1/0/48" }),
+    );
+
+    expect(await screen.findByText("Resolved LAB-CORE-01 Gi1/0/48.")).toBeInTheDocument();
+  });
+
+  it("turns an alert rule off", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Alerts/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off Port down" }));
+
+    expect(await screen.findByText("Port down disabled.")).toBeInTheDocument();
+  });
+
+  it("creates an encrypted SNMP credential profile", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Telemetry" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Credentials" }));
+
+    const form = await screen.findByRole("form", { name: "Create an SNMP credential" });
+    fireEvent.change(within(form).getByLabelText("Name"), {
+      target: { value: "core-profile" },
+    });
+    fireEvent.change(within(form).getByLabelText("SNMPv3 user"), {
+      target: { value: "probe2" },
+    });
+    fireEvent.change(within(form).getByLabelText("Auth key"), {
+      target: { value: "auth-key-123" },
+    });
+    fireEvent.change(within(form).getByLabelText("Privacy key"), {
+      target: { value: "priv-key-123" },
+    });
+    fireEvent.submit(form);
+
+    expect(
+      await screen.findByText(/Credential profile core-profile saved/),
+    ).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith("/network/credentials") && init?.method === "POST",
+    );
+    const body = JSON.parse(String(call?.[1]?.body));
+    expect(body.auth_key).toBe("auth-key-123");
+    expect(body.username).toBe("probe2");
+  });
+
+  it("shows what changed between inventory snapshots", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Endpoints" }));
+
+    expect(await screen.findByLabelText("Added software")).toBeInTheDocument();
+    expect(screen.getByText("New Tool")).toBeInTheDocument();
+    expect(screen.getByText("Old Tool")).toBeInTheDocument();
+    expect(screen.getByText("22.00 → 23.01")).toBeInTheDocument();
   });
 
   it("lists audit activity newest first", async () => {

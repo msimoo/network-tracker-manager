@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func
 
@@ -17,11 +17,25 @@ from app.auth import require_access
 from app.config import get_settings
 from app.database import SessionLocal
 from app.audit import append_audit_event
-from app.models import AuthSession, InterfaceSample, NetworkDevice, NetworkInterface
+from app.csv_export import csv_response
+from app.models import (
+    AuthSession,
+    InterfaceSample,
+    NetworkDevice,
+    NetworkInterface,
+    SnmpCredential,
+)
 from app.network_collect import DeviceNotFound, poll_device_now
 from app.network_fixture import ensure_fixture, poll_device as poll_fixture_device
 from app.network_telemetry import as_utc
-from app.snmp_client import SnmpAuthorizationError, SnmpError, SnmpTimeout
+from app.secrets import SecretBoxError, available as secrets_available, encrypt_secrets
+from app.snmp_client import (
+    AUTH_PROTOCOLS,
+    PRIV_PROTOCOLS,
+    SnmpAuthorizationError,
+    SnmpError,
+    SnmpTimeout,
+)
 
 settings = get_settings()
 router = APIRouter(prefix="/api/v1/network", tags=["network"])
@@ -53,6 +67,8 @@ class DeviceSummary(BaseModel):
     site: str
     management_address: str
     snmp_port: int
+    credential_id: str | None
+    credential_name: str | None
     vendor: str | None
     model: str | None
     status: str
@@ -84,8 +100,40 @@ class DeviceCreate(BaseModel):
     site: str = Field(min_length=1, max_length=64)
     management_address: str = Field(min_length=1, max_length=255)
     snmp_port: int = Field(default=161, ge=1, le=65535)
+    credential_id: str | None = Field(default=None, max_length=36)
     vendor: str | None = Field(default=None, max_length=64)
     model: str | None = Field(default=None, max_length=128)
+
+
+class DeviceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    site: str | None = Field(default=None, min_length=1, max_length=64)
+    management_address: str | None = Field(default=None, min_length=1, max_length=255)
+    snmp_port: int | None = Field(default=None, ge=1, le=65535)
+    credential_id: str | None = Field(default=None, max_length=36)
+
+
+class CredentialCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    username: str = Field(min_length=1, max_length=128)
+    auth_protocol: Literal["md5", "sha", "sha224", "sha256", "sha384", "sha512"] = "sha"
+    priv_protocol: Literal["des", "3des", "aes128", "aes192", "aes256"] = "aes128"
+    auth_key: str = Field(min_length=8, max_length=256)
+    priv_key: str = Field(min_length=8, max_length=256)
+
+
+class CredentialSummary(BaseModel):
+    id: str
+    name: str
+    username: str
+    auth_protocol: str
+    priv_protocol: str
+    device_count: int
+
+
+class CredentialList(BaseModel):
+    configured: bool
+    items: list[CredentialSummary]
 
 
 class InterfaceUpdate(BaseModel):
@@ -96,6 +144,29 @@ class PollResult(BaseModel):
     device_id: str
     collected: int
     polled_at: datetime
+
+
+def _credential_names(session) -> dict[str, str]:
+    return {row.id: row.name for row in session.query(SnmpCredential)}
+
+
+def _device_summary(device: NetworkDevice, names: dict[str, str], count: int) -> DeviceSummary:
+    return DeviceSummary(
+        id=device.id,
+        name=device.name,
+        site=device.site,
+        management_address=device.management_address,
+        snmp_port=device.snmp_port,
+        credential_id=device.credential_id,
+        credential_name=names.get(device.credential_id or ""),
+        vendor=device.vendor,
+        model=device.model,
+        status=device.status,
+        status_detail=device.status_detail,
+        collector=device.collector,
+        last_polled_at=as_utc(device.last_polled_at) if device.last_polled_at else None,
+        interface_count=count,
+    )
 
 
 def _point(sample: InterfaceSample) -> SamplePoint:
@@ -171,22 +242,10 @@ def list_devices(actor: AuthSession = Depends(require_access("network.read"))) -
             .group_by(NetworkInterface.device_id)
             .all()
         )
+        names = _credential_names(session)
     return DeviceList(
         items=[
-            DeviceSummary(
-                id=device.id,
-                name=device.name,
-                site=device.site,
-                management_address=device.management_address,
-                snmp_port=device.snmp_port,
-                vendor=device.vendor,
-                model=device.model,
-                status=device.status,
-                status_detail=device.status_detail,
-                collector=device.collector,
-                last_polled_at=as_utc(device.last_polled_at) if device.last_polled_at else None,
-                interface_count=int(counts.get(device.id, 0)),
-            )
+            _device_summary(device, names, int(counts.get(device.id, 0)))
             for device in devices
         ]
     )
@@ -254,6 +313,49 @@ def list_samples(
     return SampleSeries(interface_id=interface_id, points=[_point(row) for row in reversed(rows)])
 
 
+@router.get("/interfaces/{interface_id}/samples.csv")
+def export_samples(
+    interface_id: str,
+    minutes: int = Query(default=1440, ge=1, le=1440),
+    actor: AuthSession = Depends(require_access("network.read")),
+) -> Response:
+    """Export one interface series with its quality flags."""
+    with SessionLocal() as session:
+        interface = session.get(NetworkInterface, interface_id)
+        if interface is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Network interface not found"
+            )
+        device = _load_device(session, actor, interface.device_id)
+        since = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        rows = (
+            session.query(InterfaceSample)
+            .filter(
+                InterfaceSample.interface_id == interface_id,
+                InterfaceSample.collected_at >= since,
+            )
+            .order_by(InterfaceSample.collected_at)
+            .all()
+        )
+        name = f"{device.name}-{interface.name}".replace("/", "-")
+
+    return csv_response(
+        f"samples-{name}.csv",
+        ("collected_at", "in_octets", "out_octets", "in_mbps", "out_mbps", "quality"),
+        (
+            (
+                as_utc(row.collected_at).isoformat(),
+                int(row.in_octets),
+                int(row.out_octets),
+                row.in_mbps,
+                row.out_mbps,
+                row.quality,
+            )
+            for row in rows
+        ),
+    )
+
+
 @router.post("/devices", response_model=DeviceSummary, status_code=status.HTTP_201_CREATED)
 def enroll_device(
     payload: DeviceCreate,
@@ -268,12 +370,17 @@ def enroll_device(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="A device with that name already exists"
             )
+        if payload.credential_id and session.get(SnmpCredential, payload.credential_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="SNMP credential not found"
+            )
         device = NetworkDevice(
             id=str(uuid4()),
             name=payload.name,
             site=payload.site,
             management_address=payload.management_address,
             snmp_port=payload.snmp_port,
+            credential_id=payload.credential_id,
             vendor=payload.vendor,
             model=payload.model,
             status="enrolled",
@@ -281,20 +388,7 @@ def enroll_device(
         )
         session.add(device)
         session.commit()
-        summary = DeviceSummary(
-            id=device.id,
-            name=device.name,
-            site=device.site,
-            management_address=device.management_address,
-            snmp_port=device.snmp_port,
-            vendor=device.vendor,
-            model=device.model,
-            status=device.status,
-            status_detail=None,
-            collector=device.collector,
-            last_polled_at=None,
-            interface_count=0,
-        )
+        summary = _device_summary(device, _credential_names(session), 0)
 
     append_audit_event(
         actor=actor,
@@ -306,6 +400,190 @@ def enroll_device(
         details={"site": payload.site, "address": payload.management_address},
     )
     return summary
+
+
+@router.patch("/devices/{device_id}", response_model=DeviceSummary)
+def update_device(
+    device_id: str,
+    payload: DeviceUpdate,
+    actor: AuthSession = Depends(require_access("platform.configure")),
+) -> DeviceSummary:
+    fields = payload.model_fields_set
+    with SessionLocal() as session:
+        device = _load_device(session, actor, device_id)
+
+        if "site" in fields and payload.site and payload.site not in _sites(actor):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Site is outside assigned scope"
+            )
+        if "name" in fields and payload.name and payload.name != device.name:
+            clash = (
+                session.query(NetworkDevice)
+                .filter(NetworkDevice.name == payload.name, NetworkDevice.id != device.id)
+                .first()
+            )
+            if clash is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A device with that name already exists",
+                )
+        if "credential_id" in fields and payload.credential_id:
+            if session.get(SnmpCredential, payload.credential_id) is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="SNMP credential not found"
+                )
+
+        changes: dict[str, str] = {}
+        for name in ("name", "site", "management_address", "snmp_port", "credential_id"):
+            if name not in fields:
+                continue
+            new_value = getattr(payload, name)
+            current = getattr(device, name)
+            if new_value != current:
+                changes[name] = f"{current} -> {new_value}"
+                setattr(device, name, new_value)
+        session.commit()
+        counts = (
+            session.query(func.count(NetworkInterface.id))
+            .filter(NetworkInterface.device_id == device.id)
+            .scalar()
+            or 0
+        )
+        summary = _device_summary(device, _credential_names(session), int(counts))
+
+    if changes:
+        append_audit_event(
+            actor=actor,
+            action="network.device.update",
+            target_type="network_device",
+            target_id=device_id,
+            outcome="succeeded",
+            correlation_id=device_id,
+            details=changes,
+        )
+    return summary
+
+
+@router.get("/credentials", response_model=CredentialList)
+def list_credentials(
+    actor: AuthSession = Depends(require_access("network.read")),
+) -> CredentialList:
+    with SessionLocal() as session:
+        rows = session.query(SnmpCredential).order_by(SnmpCredential.name).all()
+        usage = dict(
+            session.query(NetworkDevice.credential_id, func.count(NetworkDevice.id))
+            .filter(NetworkDevice.credential_id.isnot(None))
+            .group_by(NetworkDevice.credential_id)
+            .all()
+        )
+    return CredentialList(
+        configured=secrets_available(settings),
+        items=[
+            CredentialSummary(
+                id=row.id,
+                name=row.name,
+                username=row.username,
+                auth_protocol=row.auth_protocol,
+                priv_protocol=row.priv_protocol,
+                device_count=int(usage.get(row.id, 0)),
+            )
+            for row in rows
+        ],
+    )
+
+
+@router.post("/credentials", response_model=CredentialSummary, status_code=status.HTTP_201_CREATED)
+def create_credential(
+    payload: CredentialCreate,
+    actor: AuthSession = Depends(require_access("platform.configure")),
+) -> CredentialSummary:
+    if payload.auth_protocol not in AUTH_PROTOCOLS or payload.priv_protocol not in PRIV_PROTOCOLS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Unsupported SNMP security protocol",
+        )
+    try:
+        token = encrypt_secrets(
+            settings, {"auth_key": payload.auth_key, "priv_key": payload.priv_key}
+        )
+    except SecretBoxError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Credential storage is not configured: {error}",
+        ) from error
+
+    with SessionLocal() as session:
+        if session.query(SnmpCredential).filter(SnmpCredential.name == payload.name).first():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="A credential with that name exists"
+            )
+        credential = SnmpCredential(
+            id=str(uuid4()),
+            name=payload.name,
+            username=payload.username,
+            auth_protocol=payload.auth_protocol,
+            priv_protocol=payload.priv_protocol,
+            secret_token=token,
+        )
+        session.add(credential)
+        session.commit()
+        summary = CredentialSummary(
+            id=credential.id,
+            name=credential.name,
+            username=credential.username,
+            auth_protocol=credential.auth_protocol,
+            priv_protocol=credential.priv_protocol,
+            device_count=0,
+        )
+
+    append_audit_event(
+        actor=actor,
+        action="network.credential.create",
+        target_type="snmp_credential",
+        target_id=summary.id,
+        outcome="succeeded",
+        correlation_id=summary.id,
+        # Never record key material, not even a fingerprint of it.
+        details={"username": payload.username, "auth": payload.auth_protocol, "priv": payload.priv_protocol},
+    )
+    return summary
+
+
+@router.delete("/credentials/{credential_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_credential(
+    credential_id: str,
+    actor: AuthSession = Depends(require_access("platform.configure")),
+) -> None:
+    with SessionLocal() as session:
+        credential = session.get(SnmpCredential, credential_id)
+        if credential is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="SNMP credential not found"
+            )
+        in_use = (
+            session.query(func.count(NetworkDevice.id))
+            .filter(NetworkDevice.credential_id == credential_id)
+            .scalar()
+            or 0
+        )
+        if in_use:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"{in_use} device(s) still use this credential",
+            )
+        name = credential.name
+        session.delete(credential)
+        session.commit()
+
+    append_audit_event(
+        actor=actor,
+        action="network.credential.delete",
+        target_type="snmp_credential",
+        target_id=credential_id,
+        outcome="succeeded",
+        correlation_id=credential_id,
+        details={"name": name},
+    )
 
 
 @router.delete("/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -172,6 +172,43 @@ def credentials_from_settings(settings) -> SnmpCredentials:
     )
 
 
+def credentials_from_profile(settings, credential) -> SnmpCredentials:
+    """Build collector credentials from an encrypted device profile."""
+    from app.secrets import SecretBoxError, decrypt_secrets
+
+    try:
+        stored = decrypt_secrets(settings, credential.secret_token)
+    except SecretBoxError as error:
+        raise SnmpError(str(error)) from error
+    auth_key = stored.get("auth_key")
+    priv_key = stored.get("priv_key")
+    if not auth_key or not priv_key:
+        raise SnmpError("Stored SNMP credential is incomplete")
+    return SnmpCredentials(
+        username=credential.username,
+        auth_key=auth_key,
+        priv_key=priv_key,
+        auth_protocol=credential.auth_protocol,
+        priv_protocol=credential.priv_protocol,
+        timeout=settings.snmp_timeout_seconds,
+        retries=settings.snmp_retries,
+        max_interfaces=settings.snmp_max_interfaces,
+    )
+
+
+def credentials_for_device(settings, credential=None) -> SnmpCredentials:
+    """Resolve the credentials a device should be polled with.
+
+    A device profile wins over the server-wide credentials; without one the
+    server defaults apply, so an existing installation keeps working unchanged.
+    """
+    if not settings.snmp_enabled:
+        raise SnmpError("SNMP collection is disabled")
+    if credential is not None:
+        return credentials_from_profile(settings, credential)
+    return credentials_from_settings(settings)
+
+
 def _map_error(error) -> SnmpError:
     name = type(error).__name__
     if name in TIMEOUT_ERRORS:

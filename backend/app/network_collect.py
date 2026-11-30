@@ -5,11 +5,12 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from app.alerts import evaluate_device
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import NetworkDevice, NetworkInterface
+from app.models import NetworkDevice, NetworkInterface, SnmpCredential
 from app.network_telemetry import CounterReading, ingest_samples
-from app.snmp_client import DeviceSnapshot, SnmpError, collect_device, credentials_from_settings
+from app.snmp_client import DeviceSnapshot, SnmpError, collect_device, credentials_for_device
 
 
 class DeviceNotFound(Exception):
@@ -70,6 +71,9 @@ def store_snapshot(
     device.last_polled_at = observed_at
     device.status = "ok"
     device.status_detail = None
+    # Evaluate in the same transaction that records the observation, so an
+    # alert can never describe data that was rolled back.
+    evaluate_device(session, device, now=observed_at, poll_succeeded=True)
     session.commit()
     return collected
 
@@ -80,6 +84,7 @@ def _mark_failed(device_id: str, message: str) -> None:
         if device is not None:
             device.status = "error"
             device.status_detail = message[:255]
+            evaluate_device(session, device)
             session.commit()
 
 
@@ -89,13 +94,18 @@ def poll_device_now(device_id: str) -> int:
     The connection is released while the network call runs, so a slow or
     unreachable device cannot pin a database session.
     """
-    credentials = credentials_from_settings(get_settings())
+    settings = get_settings()
 
     with SessionLocal() as session:
         device = session.get(NetworkDevice, device_id)
         if device is None:
             raise DeviceNotFound("Network device not found")
         address, port = device.management_address, device.snmp_port
+        credential = (
+            session.get(SnmpCredential, device.credential_id) if device.credential_id else None
+        )
+
+    credentials = credentials_for_device(settings, credential)
 
     try:
         snapshot = collect_device(address, port, credentials)

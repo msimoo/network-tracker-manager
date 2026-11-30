@@ -18,6 +18,7 @@ from app.database import SessionLocal
 from app.audit_forward import backlog_count
 from app.network_retention import is_partitioned
 from app.models import (
+    Alert,
     AuditEvent,
     ChangePlan,
     Endpoint,
@@ -74,6 +75,11 @@ ROADMAP: list[dict[str, str]] = [
         "detail": "Per-event delivery rows, RFC 5424 messages with event IDs for receiver-side deduplication, and backlog visible in Status.",
     },
     {
+        "title": "Alerting with acknowledge and resolve",
+        "status": "done",
+        "detail": "Six rules evaluated on every poll and on a five-minute sweep, one episode per condition and subject, with a full lifecycle.",
+    },
+    {
         "title": "MFA enforced at the identity provider",
         "status": "planned",
         "detail": "PKCE and claim enforcement are ready; the IdP test tenant must assert amr or acr for the pilot group.",
@@ -96,6 +102,7 @@ class StatusCounts(BaseModel):
     endpoints: int
     pending_plans: int
     audit_events: int
+    open_alerts: int
 
 
 class RoadmapItem(BaseModel):
@@ -243,6 +250,12 @@ def get_status(_actor=Depends(require_access("read"))) -> SystemStatus:
             or 0
         )
         audit_events = session.query(func.count(AuditEvent.id)).scalar() or 0
+        open_alerts = (
+            session.query(func.count(Alert.id))
+            .filter(Alert.state.in_(("open", "acknowledged")))
+            .scalar()
+            or 0
+        )
         last_poll = session.query(func.max(NetworkDevice.last_polled_at)).scalar()
         last_seen = session.query(func.max(Endpoint.last_seen_at)).scalar()
         partitioned = is_partitioned(session)
@@ -264,6 +277,7 @@ def get_status(_actor=Depends(require_access("read"))) -> SystemStatus:
             endpoints=int(endpoints),
             pending_plans=int(pending),
             audit_events=int(audit_events),
+            open_alerts=int(open_alerts),
         ),
         roadmap=[RoadmapItem(**item) for item in ROADMAP],
         generated_at=datetime.now(timezone.utc),

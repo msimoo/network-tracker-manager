@@ -8,11 +8,12 @@ import {
   type NetworkDevice,
   type NetworkInterface,
   type SamplePoint,
+  type AlertPage,
 } from "../api";
 import { Faceplate } from "../components/Faceplate";
 import { TrafficChart } from "../components/TrafficChart";
 
-type Destination = "directory" | "telemetry" | "activity";
+type Destination = "alerts" | "directory" | "telemetry" | "activity";
 
 function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
@@ -39,14 +40,17 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
   const [points, setPoints] = useState<SamplePoint[]>([]);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [alertPage, setAlertPage] = useState<AlertPage | null>(null);
+  const [auto, setAuto] = useState(false);
 
   const load = useCallback(async () => {
     setBusy(true);
     setNote("");
-    const [summaryResult, deviceResult, eventResult] = await Promise.allSettled([
+    const [summaryResult, deviceResult, eventResult, alertResult] = await Promise.allSettled([
       api.summary(),
       api.devices(),
       api.events(6),
+      api.alerts("active"),
     ]);
     setSummary(summaryResult.status === "fulfilled" ? summaryResult.value : null);
     if (deviceResult.status === "fulfilled") {
@@ -54,8 +58,17 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
       setDeviceId((current) => current || deviceResult.value.items[0]?.id || "");
     }
     setEvents(eventResult.status === "fulfilled" ? eventResult.value.items : []);
+    setAlertPage(alertResult.status === "fulfilled" ? alertResult.value : null);
     setBusy(false);
   }, []);
+
+  useEffect(() => {
+    if (!auto) {
+      return;
+    }
+    const timer = window.setInterval(() => void load(), 30000);
+    return () => window.clearInterval(timer);
+  }, [auto, load]);
 
   useEffect(() => {
     void load();
@@ -118,6 +131,8 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
   const peak = ports.reduce((highest, port) => Math.max(highest, port.latest?.in_mbps ?? 0), 0);
   const locked = summary?.locked_users ?? 0;
   const failing = devices.filter((device) => device.status === "error");
+  const activeAlerts = alertPage?.items ?? [];
+  const alertCount = (alertPage?.counts.open ?? 0) + (alertPage?.counts.acknowledged ?? 0);
 
   return (
     <>
@@ -127,6 +142,14 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
           <p>Directory health and switch throughput for the pilot scope.</p>
         </div>
         <div className="view-actions">
+          <button
+            type="button"
+            className="btn ghost"
+            aria-pressed={auto}
+            onClick={() => setAuto((current) => !current)}
+          >
+            {auto ? "Auto-refresh on" : "Auto-refresh off"}
+          </button>
           <button type="button" className="btn ghost" onClick={() => void load()} disabled={busy}>
             Refresh
           </button>
@@ -253,11 +276,48 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
               <h2 className="panel-title" id="attention-title">
                 Needs attention
               </h2>
+              <span className="spacer" />
+              {alertCount > 0 && (
+                <span className="chip crit">
+                  {alertCount} alert{alertCount === 1 ? "" : "s"}
+                </span>
+              )}
             </div>
-            {locked === 0 && failing.length === 0 ? (
+            {locked === 0 && failing.length === 0 && activeAlerts.length === 0 ? (
               <p className="empty">Nothing needs attention in the pilot scope.</p>
             ) : (
               <div className="attn">
+                {activeAlerts.slice(0, 3).map((alert) => (
+                  <div className="attn-item" key={alert.id}>
+                    <span
+                      className={
+                        alert.severity === "critical" ? "attn-count crit" : "attn-count"
+                      }
+                    >
+                      {alert.severity === "critical" ? "!" : "▲"}
+                    </span>
+                    <span className="attn-copy">
+                      <strong>{alert.summary}</strong>
+                      <small>
+                        {alert.state === "acknowledged" ? "acknowledged" : "open"} ·{" "}
+                        {alert.occurrences} observation{alert.occurrences === 1 ? "" : "s"}
+                      </small>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn ghost tiny"
+                      style={{ marginLeft: "auto" }}
+                      onClick={() => onNavigate("alerts")}
+                    >
+                      View
+                    </button>
+                  </div>
+                ))}
+                {alertCount > activeAlerts.length && (
+                  <p className="node-kind" style={{ padding: "0 16px 10px" }}>
+                    {alertCount - activeAlerts.length} more active alert(s) in the queue.
+                  </p>
+                )}
                 {locked > 0 && (
                   <div className="attn-item">
                     <span className="attn-count">{locked}</span>

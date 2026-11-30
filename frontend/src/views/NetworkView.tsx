@@ -6,6 +6,7 @@ import {
   type NetworkDevice,
   type NetworkInterface,
   type SamplePoint,
+  type SnmpCredential,
 } from "../api";
 import { TrafficChart } from "../components/TrafficChart";
 
@@ -40,7 +41,24 @@ export function NetworkView({
   const [busy, setBusy] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [form, setForm] = useState({ name: "", site: "", address: "", port: "161" });
+  const [form, setForm] = useState({
+    name: "",
+    site: "",
+    address: "",
+    port: "161",
+    credential: "",
+  });
+  const [credentials, setCredentials] = useState<SnmpCredential[]>([]);
+  const [credentialReady, setCredentialReady] = useState(false);
+  const [managingCredentials, setManagingCredentials] = useState(false);
+  const [credentialForm, setCredentialForm] = useState({
+    name: "",
+    username: "",
+    auth_protocol: "sha",
+    priv_protocol: "aes128",
+    auth_key: "",
+    priv_key: "",
+  });
 
   const loadDevices = useCallback(async () => {
     const body = await api.devices();
@@ -58,6 +76,16 @@ export function NetworkView({
     const body = await api.samples(targetInterface, minutes);
     setPoints(body.points);
   }, []);
+
+  const loadCredentials = useCallback(async () => {
+    const body = await api.credentials();
+    setCredentials(body.items);
+    setCredentialReady(body.configured);
+  }, []);
+
+  useEffect(() => {
+    void loadCredentials().catch(() => undefined);
+  }, [loadCredentials]);
 
   useEffect(() => {
     void loadDevices()
@@ -118,10 +146,11 @@ export function NetworkView({
         site: form.site.trim(),
         management_address: form.address.trim(),
         snmp_port: Number(form.port) || 161,
+        credential_id: form.credential || undefined,
       });
       setStatus(`Enrolled ${created.name} in ${created.site}. Poll it to collect interfaces.`);
       setEnrolling(false);
-      setForm({ name: "", site: "", address: "", port: "161" });
+      setForm({ name: "", site: "", address: "", port: "161", credential: "" });
       await loadDevices();
       setDeviceId(created.id);
     } catch (error) {
@@ -163,6 +192,72 @@ export function NetworkView({
     }
   }
 
+  async function setDeviceCredential(credentialId: string) {
+    if (!deviceId) {
+      return;
+    }
+    setBusy(true);
+    setStatus("");
+    try {
+      await api.updateDevice(deviceId, { credential_id: credentialId || null });
+      const label = credentials.find((item) => item.id === credentialId)?.name;
+      setStatus(
+        credentialId
+          ? `Device now polls with the ${label ?? "selected"} profile.`
+          : "Device now polls with the server-wide credentials.",
+      );
+      await loadDevices();
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createCredential(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setStatus("");
+    try {
+      const created = await api.createCredential({
+        name: credentialForm.name.trim(),
+        username: credentialForm.username.trim(),
+        auth_protocol: credentialForm.auth_protocol,
+        priv_protocol: credentialForm.priv_protocol,
+        auth_key: credentialForm.auth_key,
+        priv_key: credentialForm.priv_key,
+      });
+      setStatus(`Credential profile ${created.name} saved. Keys are stored encrypted.`);
+      setCredentialForm({
+        name: "",
+        username: "",
+        auth_protocol: "sha",
+        priv_protocol: "aes128",
+        auth_key: "",
+        priv_key: "",
+      });
+      await loadCredentials();
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteCredential(credentialId: string) {
+    setBusy(true);
+    setStatus("");
+    try {
+      await api.deleteCredential(credentialId);
+      setStatus("Credential profile deleted.");
+      await loadCredentials();
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const device = devices.find((item) => item.id === deviceId) ?? null;
   const selected = interfaces.find((item) => item.id === interfaceId) ?? null;
 
@@ -175,13 +270,22 @@ export function NetworkView({
         </div>
         <div className="view-actions">
           {canConfigure && (
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => setEnrolling((current) => !current)}
-            >
-              {enrolling ? "Close" : "Add device"}
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => setManagingCredentials((current) => !current)}
+              >
+                {managingCredentials ? "Close credentials" : "Credentials"}
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => setEnrolling((current) => !current)}
+              >
+                {enrolling ? "Close" : "Add device"}
+              </button>
+            </>
           )}
           {canPoll && (
             <button
@@ -195,6 +299,141 @@ export function NetworkView({
           )}
         </div>
       </div>
+
+      {managingCredentials && canConfigure && (
+        <section className="panel" aria-labelledby="credentials-title" style={{ marginBottom: 18 }}>
+          <div className="panel-head">
+            <h2 className="panel-title" id="credentials-title">
+              SNMP credentials
+            </h2>
+            <span className="chip">{credentials.length} profiles</span>
+            <span className="spacer" />
+            <span className={credentialReady ? "chip ok" : "chip crit"}>
+              {credentialReady ? "encryption key loaded" : "no ADNMS_SECRET_KEY"}
+            </span>
+          </div>
+          <form
+            className="form-panel"
+            aria-label="Create an SNMP credential"
+            onSubmit={(event) => void createCredential(event)}
+            style={{ margin: 16 }}
+          >
+            <h3>New profile</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              <label className="field">
+                Name
+                <input
+                  required
+                  placeholder="core-switches"
+                  value={credentialForm.name}
+                  onChange={(event) =>
+                    setCredentialForm({ ...credentialForm, name: event.target.value })
+                  }
+                />
+              </label>
+              <label className="field">
+                SNMPv3 user
+                <input
+                  required
+                  placeholder="adnms-probe"
+                  value={credentialForm.username}
+                  onChange={(event) =>
+                    setCredentialForm({ ...credentialForm, username: event.target.value })
+                  }
+                />
+              </label>
+              <label className="field">
+                Auth protocol
+                <select
+                  value={credentialForm.auth_protocol}
+                  onChange={(event) =>
+                    setCredentialForm({ ...credentialForm, auth_protocol: event.target.value })
+                  }
+                >
+                  {["sha", "sha224", "sha256", "sha384", "sha512", "md5"].map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Privacy protocol
+                <select
+                  value={credentialForm.priv_protocol}
+                  onChange={(event) =>
+                    setCredentialForm({ ...credentialForm, priv_protocol: event.target.value })
+                  }
+                >
+                  {["aes128", "aes192", "aes256", "3des", "des"].map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Auth key
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={credentialForm.auth_key}
+                  onChange={(event) =>
+                    setCredentialForm({ ...credentialForm, auth_key: event.target.value })
+                  }
+                />
+              </label>
+              <label className="field">
+                Privacy key
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={credentialForm.priv_key}
+                  onChange={(event) =>
+                    setCredentialForm({ ...credentialForm, priv_key: event.target.value })
+                  }
+                />
+              </label>
+            </div>
+            <p className="form-note">
+              Keys are encrypted with ADNMS_SECRET_KEY and are never returned by the API.
+            </p>
+            <div className="form-actions">
+              <button type="submit" className="btn" disabled={busy}>
+                Save profile
+              </button>
+            </div>
+          </form>
+          <ul className="rows">
+            {credentials.map((credential) => (
+              <li key={credential.id}>
+                <span className="row-main">
+                  <strong>{credential.name}</strong>
+                  <small>
+                    {credential.username} · {credential.auth_protocol}/{credential.priv_protocol} ·{" "}
+                    {credential.device_count} device(s)
+                  </small>
+                </span>
+                <span className="row-end">
+                  <button
+                    type="button"
+                    className="btn ghost tiny"
+                    aria-label={`Delete ${credential.name}`}
+                    disabled={busy}
+                    onClick={() => void deleteCredential(credential.id)}
+                  >
+                    Delete
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {devices.length === 0 ? (
         <section className="panel">
@@ -252,6 +491,28 @@ export function NetworkView({
                     : "not polled yet"}
                 </span>
                 {device.status_detail && <span className="chip crit">{device.status_detail}</span>}
+                {canConfigure ? (
+                  <label className="field" style={{ margin: 0 }}>
+                    <span className="node-kind">Credential</span>
+                    <select
+                      aria-label="Device credential"
+                      value={device.credential_id ?? ""}
+                      disabled={busy}
+                      onChange={(event) => void setDeviceCredential(event.target.value)}
+                    >
+                      <option value="">Server default</option>
+                      {credentials.map((credential) => (
+                        <option key={credential.id} value={credential.id}>
+                          {credential.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <span className="node-kind">
+                    {device.credential_name ?? "server default credentials"}
+                  </span>
+                )}
                 {canConfigure && (
                   <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
                     {confirmRemove ? (
@@ -312,9 +573,24 @@ export function NetworkView({
                       onChange={(event) => setForm({ ...form, port: event.target.value })}
                     />
                   </label>
+                  <label className="field">
+                    Credential
+                    <select
+                      value={form.credential}
+                      onChange={(event) => setForm({ ...form, credential: event.target.value })}
+                    >
+                      <option value="">Server default</option>
+                      {credentials.map((credential) => (
+                        <option key={credential.id} value={credential.id}>
+                          {credential.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
                 <p className="form-note">
-                  Collection uses the SNMPv3 credentials from the server configuration.
+                  Collection uses the selected SNMPv3 profile, or the server-wide credentials when
+                  none is chosen.
                 </p>
                 <div className="form-actions">
                   <button type="submit" className="btn" disabled={busy}>

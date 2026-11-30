@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     csrf_cookie_name: str = "adnms_csrf"
     session_ttl_minutes: int = Field(default=480, ge=5, le=1440)
     oauth_state_secret: SecretStr = SecretStr("dev-only-change-me")
+    # Protects stored SNMP credential profiles. Required only when a profile is
+    # created; without it the API refuses rather than storing plaintext keys.
+    secret_key: SecretStr | None = None
     oidc_metadata_url: str | None = None
     oidc_client_id: str | None = None
     oidc_client_secret: SecretStr | None = None
@@ -87,6 +90,8 @@ class Settings(BaseSettings):
         secret = self.oauth_state_secret.get_secret_value()
         if not self.fixture_mode and (secret == "dev-only-change-me" or len(secret) < 32):
             raise ValueError("ADNMS_OAUTH_STATE_SECRET must contain at least 32 characters")
+        if self.secret_key is not None and len(self.secret_key.get_secret_value()) < 32:
+            raise ValueError("ADNMS_SECRET_KEY must contain at least 32 characters")
         allowed_roles = {
             "viewer",
             "helpdesk",

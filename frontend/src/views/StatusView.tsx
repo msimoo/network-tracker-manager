@@ -11,6 +11,11 @@ const CONTROLS: { label: string; where: string; permission: string }[] = [
   { label: "Draft a disable plan", where: "Review", permission: "ad.user.disable" },
   { label: "Approve someone else's plan", where: "Review", permission: "ad.user.disable.approve" },
   { label: "Poll a switch now", where: "Telemetry", permission: "network.poll" },
+  { label: "Enroll or remove a switch", where: "Telemetry", permission: "platform.configure" },
+  { label: "Manage SNMP credentials", where: "Telemetry", permission: "platform.configure" },
+  { label: "Classify a port", where: "Telemetry", permission: "network.configure" },
+  { label: "Acknowledge or resolve an alert", where: "Alerts", permission: "alert.manage" },
+  { label: "Tune alert rules", where: "Alerts", permission: "alert.configure" },
   { label: "Collect endpoint inventory", where: "Endpoints", permission: "endpoint.change" },
   { label: "Read the audit trail", where: "Activity", permission: "audit.read" },
 ];

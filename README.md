@@ -86,6 +86,48 @@ Collection runs a fixed, read-only PowerShell payload that reads both uninstall 
 uv run --project backend python scripts/enroll_endpoint.py --hostname LAB-CLIENT-01 --site lab-a
 ```
 
+## Inventory drift and exports
+
+Two consecutive successful snapshots are compared by `(name, registry view)`, which classifies every application as added, removed, upgraded, or unchanged. A single snapshot reports `baseline_at: null` instead of pretending nothing changed.
+
+```http
+GET /api/v1/endpoints/{id}/drift
+GET /api/v1/endpoints/{id}/inventory.csv
+GET /api/v1/audit/events.csv?limit=1000
+GET /api/v1/network/interfaces/{id}/samples.csv?minutes=1440
+```
+
+CSV cells that begin with `=`, `+`, `-`, or `@` are prefixed with a quote, so a hostname or software title cannot be interpreted as a formula by a spreadsheet.
+
+## Alerting
+
+Alerts are evaluated twice: inline with the observation that changes the condition, and by a five-minute sweep for conditions that only time can create ("not polled recently").
+
+| Rule | Default | Severity |
+|---|---|---|
+| `device_unreachable` | poll failed or was rejected | critical |
+| `device_stale` | no successful poll in 15 minutes | warning |
+| `port_down` | admin up, link down | warning |
+| `port_utilisation` | inbound ≥ 85% of link speed | warning |
+| `endpoint_collection_failed` | last inventory attempt failed | warning |
+| `endpoint_stale` | no successful collection in 7 days | warning |
+
+An alert is an **episode**: `fingerprint` is `rule:subject_type:subject_id`, so repeated evaluations update one row (`occurrences`, `last_seen`) instead of piling up duplicates, and a recurrence after resolution opens a new episode with its own timeline. Acknowledging records who and when and survives further observations of the same condition. Resolution is automatic when the condition clears, or manual from the console.
+
+A successful poll clears both `device_unreachable` and `device_stale` immediately — the observation that proves freshness is the poll itself, not a later sweep. Deleting a device or endpoint resolves its alerts with `subject_removed`.
+
+```http
+GET  /api/v1/alerts?state=active|open|acknowledged|resolved|all
+GET  /api/v1/alerts/summary
+GET  /api/v1/alerts/rules
+PATCH /api/v1/alerts/rules/{key}      # enabled, severity, threshold
+POST /api/v1/alerts/{id}/acknowledge
+POST /api/v1/alerts/{id}/resolve
+POST /api/v1/alerts/sweep             # evaluate time-based rules now
+```
+
+Reads require `alert.read` (viewer and above), acknowledge/resolve require `alert.manage`, and tuning rules requires `alert.configure` (platform administrators). Alerts are scoped by `site:` tokens like the rest of the telemetry surface.
+
 ## Telemetry retention
 
 `interface_samples` grows by roughly 700k rows a day at pilot scale. On PostgreSQL the table is range-partitioned by month, so retention drops whole months instead of scanning rows; SQLite keeps a plain table and falls back to batched deletes. The worker purges nightly at 03:15 and creates the next months on the first of each month.
@@ -122,6 +164,9 @@ Fixture mode enrolls two switches — `LAB-CORE-01` in `site:lab-a` and `LAB-ACC
 | `GET /api/v1/network/devices/{id}/interfaces` | Ports with classification, speed, and the latest derived rate |
 | `GET /api/v1/network/interfaces/{id}/samples?minutes=` | Bounded series with per-point quality flags |
 | `POST /api/v1/network/devices/{id}/poll` | Fixture collector; requires `network.poll` |
+| `POST/PATCH/DELETE /api/v1/network/devices` | Enrollment, address/port/credential changes, removal; `platform.configure` |
+| `GET/POST/DELETE /api/v1/network/credentials` | Encrypted SNMPv3 profiles; keys are never returned |
+| `GET /api/v1/network/interfaces/{id}/samples.csv` | The same series as CSV, quality flags included |
 
 A rate is `8 × octet delta ÷ actual elapsed seconds ÷ 1,000,000`. Octet counts use `numeric(20,0)` so the full unsigned 64-bit counter range fits. A point is suppressed rather than zeroed when the observation is a baseline, a duplicate timestamp, out of order, beyond the 300-second gap threshold, or after a counter or uptime regression — the UI draws a gap instead of a misleading line.
 
@@ -136,6 +181,17 @@ uv run --project backend python scripts/enroll_device.py \
 ```
 
 Collection walks `ifName`, `ifDescr`, `ifAlias`, `ifAdminStatus`, `ifOperStatus`, `ifHighSpeed`, `ifHCInOctets`, and `ifHCOutOctets`, keyed by `ifIndex`. Discovered ports start as `classification=unknown`; that field is an operator decision and is never overwritten by discovery.
+
+#### Per-device credential profiles
+
+The server-wide credentials are a fallback, not a requirement. A named profile holds a username, the auth and privacy protocols, and both keys encrypted with a key derived from `ADNMS_SECRET_KEY`; a device points at one profile, and devices with no profile keep using the server defaults.
+
+```bash
+# generate a key once, then set ADNMS_SECRET_KEY in .env
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Keys are sealed with Fernet before they reach the database and are never returned by the API or written to the audit trail. Creating a profile without a configured key fails with `503` rather than storing plaintext, and deleting a profile that a device still uses returns `409`.
 
 ### Local SNMP simulator
 

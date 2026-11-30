@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { ApiError, api, type CurrentUser } from "./api";
+import { ApiError, api, type AlertCounts, type CurrentUser } from "./api";
 import { ActivityView } from "./views/ActivityView";
+import { AlertsView } from "./views/AlertsView";
 import { DirectoryView } from "./views/DirectoryView";
 import { EndpointsView } from "./views/EndpointsView";
 import { NetworkView } from "./views/NetworkView";
@@ -11,6 +12,7 @@ import { ReviewView } from "./views/ReviewView";
 
 type View =
   | "overview"
+  | "alerts"
   | "directory"
   | "review"
   | "telemetry"
@@ -20,6 +22,7 @@ type View =
 
 const NAV: { id: View; label: string; permission: string | null }[] = [
   { id: "overview", label: "Overview", permission: null },
+  { id: "alerts", label: "Alerts", permission: "alert.read" },
   { id: "directory", label: "Directory", permission: "ad.read" },
   { id: "review", label: "Review", permission: "ad.read" },
   { id: "telemetry", label: "Telemetry", permission: "network.read" },
@@ -47,6 +50,15 @@ function NavIcon({ view }: { view: View }) {
         <rect x="9" y="2" width="5" height="5" rx="1" />
         <rect x="2" y="9" width="5" height="5" rx="1" />
         <rect x="9" y="9" width="5" height="5" rx="1" />
+      </svg>
+    );
+  }
+  if (view === "alerts") {
+    return (
+      <svg {...common}>
+        <path d="M8 2.5l5.5 10h-11z" />
+        <path d="M8 6.5v3" />
+        <path d="M8 11.2v.1" />
       </svg>
     );
   }
@@ -103,6 +115,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [view, setView] = useState<View>("overview");
+  const [alertCounts, setAlertCounts] = useState<AlertCounts | null>(null);
 
   const loadSession = useCallback(async () => {
     try {
@@ -123,6 +136,30 @@ export function App() {
       setLoading(false);
     });
   }, [loadSession]);
+
+  useEffect(() => {
+    if (!user?.permissions?.includes("alert.read")) {
+      setAlertCounts(null);
+      return;
+    }
+    let cancelled = false;
+    const refresh = () => {
+      api
+        .alertSummary()
+        .then((body) => {
+          if (!cancelled) {
+            setAlertCounts(body.counts);
+          }
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [user]);
 
   async function signIn(
     role: "helpdesk" | "platform_admin" | "endpoint_operator",
@@ -231,6 +268,7 @@ export function App() {
     );
   }
 
+  const activeAlertCount = (alertCounts?.open ?? 0) + (alertCounts?.acknowledged ?? 0);
   const available = NAV.filter((item) => can(item.permission));
   const active = available.some((item) => item.id === view) ? view : available[0]?.id ?? "overview";
 
@@ -275,6 +313,11 @@ export function App() {
           >
             <NavIcon view={item.id} />
             {item.label}
+            {item.id === "alerts" && activeAlertCount > 0 && (
+              <span className="nav-badge" aria-label={`${activeAlertCount} active alerts`}>
+                {activeAlertCount}
+              </span>
+            )}
           </button>
         ))}
         <dl className="rail-foot">
@@ -285,6 +328,9 @@ export function App() {
 
       <main className="content">
         {active === "overview" && <Overview onNavigate={setView} />}
+        {active === "alerts" && (
+          <AlertsView canManage={can("alert.manage")} canConfigure={can("alert.configure")} />
+        )}
         {active === "directory" && <DirectoryView permissions={user.permissions} />}
         {active === "review" && (
           <ReviewView canApprove={can("ad.user.disable.approve")} subject={user.subject} />

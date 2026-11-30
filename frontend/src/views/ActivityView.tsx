@@ -44,6 +44,11 @@ export function ActivityView() {
           <h1>Activity</h1>
           <p>Append-only record of every privileged action, newest first.</p>
         </div>
+        <div className="view-actions">
+          <a className="btn ghost" href="/api/v1/audit/events.csv">
+            Export CSV
+          </a>
+        </div>
       </div>
 
       <section className="panel" aria-labelledby="activity-feed-title">
@@ -52,6 +57,8 @@ export function ActivityView() {
             Audit events
           </h2>
           <span className="chip">{events.length} shown</span>
+          <span className="spacer" />
+          <span className="node-kind">newest first</span>
         </div>
         {loading ? (
           <p className="empty">Loading audit events…</p>

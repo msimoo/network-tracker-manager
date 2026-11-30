@@ -19,17 +19,25 @@ router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
 oauth = OAuth()
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
-    "viewer": {"read", "ad.read", "endpoint.read", "network.read"},
+    "viewer": {"read", "ad.read", "endpoint.read", "network.read", "alert.read"},
     "helpdesk": {"read", "ad.read", "ad.user.reset", "ad.user.unlock", "ad.user.enable"},
-    "endpoint_operator": {"read", "endpoint.read", "endpoint.change"},
+    "endpoint_operator": {
+        "read",
+        "endpoint.read",
+        "endpoint.change",
+        "alert.read",
+        "alert.manage",
+    },
     "network_operator": {
         "read",
         "network.read",
         "network.poll",
         "network.configure",
         "network.change.request",
+        "alert.read",
+        "alert.manage",
     },
-    "network_approver": {"read", "network.read", "network.change.approve"},
+    "network_approver": {"read", "network.read", "network.change.approve", "alert.read"},
     "platform_admin": {
         "read",
         "ad.read",
@@ -44,6 +52,9 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "ad.user.disable",
         "ad.user.disable.approve",
         "audit.read",
+        "alert.read",
+        "alert.manage",
+        "alert.configure",
         "fixture.run",
         "platform.configure",
     },

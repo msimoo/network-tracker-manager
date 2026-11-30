@@ -8,13 +8,14 @@ explicit and gated: no polling happens unless WinRM is configured.
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func
 
 from app.audit import append_audit_event
 from app.auth import require_access
 from app.config import get_settings
+from app.csv_export import csv_response
 from app.database import SessionLocal
 from app.models import AuthSession, Endpoint, InventorySnapshot, SoftwareItem
 
@@ -64,10 +65,48 @@ class InventoryView(BaseModel):
     items: list[SoftwareView]
 
 
+class SoftwareChange(BaseModel):
+    name: str
+    from_version: str | None
+    to_version: str | None
+
+
+class InventoryDrift(BaseModel):
+    endpoint_id: str
+    current_at: datetime
+    baseline_at: datetime | None
+    added: list[SoftwareView]
+    removed: list[SoftwareView]
+    upgraded: list[SoftwareChange]
+    unchanged: int
+
+
 class InventoryJob(BaseModel):
     operation_id: str
     endpoint_id: str
     status: str
+
+
+def _software(session, snapshot_id: str) -> list[SoftwareItem]:
+    return (
+        session.query(SoftwareItem)
+        .filter(SoftwareItem.snapshot_id == snapshot_id)
+        .order_by(SoftwareItem.name)
+        .all()
+    )
+
+
+def _view_of(item: SoftwareItem) -> SoftwareView:
+    return SoftwareView(
+        name=item.name,
+        version=item.version,
+        publisher=item.publisher,
+        registry_view=item.registry_view,
+    )
+
+
+def _identity(item: SoftwareItem) -> tuple[str, str]:
+    return (item.name.strip().lower(), item.registry_view)
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -218,6 +257,114 @@ def remove_endpoint(
         target_id=endpoint_id,
         outcome="succeeded",
         correlation_id=endpoint_id,
+    )
+
+
+@router.get("/{endpoint_id}/drift", response_model=InventoryDrift)
+def get_drift(
+    endpoint_id: str,
+    actor: AuthSession = Depends(require_access("endpoint.read")),
+) -> InventoryDrift:
+    """Compare the two newest successful snapshots.
+
+    A single snapshot has no baseline, which is reported as such instead of
+    pretending nothing changed.
+    """
+    with SessionLocal() as session:
+        endpoint = _load_endpoint(session, actor, endpoint_id)
+        snapshots = (
+            session.query(InventorySnapshot)
+            .filter(
+                InventorySnapshot.endpoint_id == endpoint.id,
+                InventorySnapshot.status == "succeeded",
+            )
+            .order_by(InventorySnapshot.collected_at.desc())
+            .limit(2)
+            .all()
+        )
+        if not snapshots:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="No inventory snapshot yet"
+            )
+
+        current = snapshots[0]
+        current_items = _software(session, current.id)
+        if len(snapshots) == 1:
+            return InventoryDrift(
+                endpoint_id=endpoint.id,
+                current_at=_as_utc(current.collected_at) or datetime.now(timezone.utc),
+                baseline_at=None,
+                added=[],
+                removed=[],
+                upgraded=[],
+                unchanged=len(current_items),
+            )
+
+        baseline = snapshots[1]
+        baseline_items = _software(session, baseline.id)
+
+        current_by_key = {_identity(item): item for item in current_items}
+        baseline_by_key = {_identity(item): item for item in baseline_items}
+
+        added = [
+            _view_of(item)
+            for key, item in current_by_key.items()
+            if key not in baseline_by_key
+        ]
+        removed = [
+            _view_of(item)
+            for key, item in baseline_by_key.items()
+            if key not in current_by_key
+        ]
+        upgraded = [
+            SoftwareChange(
+                name=current_by_key[key].name,
+                from_version=baseline_by_key[key].version,
+                to_version=current_by_key[key].version,
+            )
+            for key in current_by_key.keys() & baseline_by_key.keys()
+            if (current_by_key[key].version or "") != (baseline_by_key[key].version or "")
+        ]
+        unchanged = len(current_by_key.keys() & baseline_by_key.keys()) - len(upgraded)
+
+        return InventoryDrift(
+            endpoint_id=endpoint.id,
+            current_at=_as_utc(current.collected_at) or datetime.now(timezone.utc),
+            baseline_at=_as_utc(baseline.collected_at),
+            added=sorted(added, key=lambda item: item.name.lower()),
+            removed=sorted(removed, key=lambda item: item.name.lower()),
+            upgraded=sorted(upgraded, key=lambda item: item.name.lower()),
+            unchanged=unchanged,
+        )
+
+
+@router.get("/{endpoint_id}/inventory.csv")
+def export_inventory(
+    endpoint_id: str,
+    actor: AuthSession = Depends(require_access("endpoint.read")),
+) -> Response:
+    with SessionLocal() as session:
+        endpoint = _load_endpoint(session, actor, endpoint_id)
+        snapshot = (
+            session.query(InventorySnapshot)
+            .filter(
+                InventorySnapshot.endpoint_id == endpoint.id,
+                InventorySnapshot.status == "succeeded",
+            )
+            .order_by(InventorySnapshot.collected_at.desc())
+            .first()
+        )
+        if snapshot is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="No inventory snapshot yet"
+            )
+        items = _software(session, snapshot.id)
+        hostname = endpoint.hostname
+
+    return csv_response(
+        f"inventory-{hostname}.csv",
+        ("name", "version", "publisher", "registry_view"),
+        ((item.name, item.version, item.publisher, item.registry_view) for item in items),
     )
 
 

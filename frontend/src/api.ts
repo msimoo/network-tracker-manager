@@ -139,6 +139,76 @@ export type SystemStatus = {
   generated_at: string;
 };
 
+export type AlertCounts = {
+  open: number;
+  acknowledged: number;
+  critical: number;
+  warning: number;
+};
+
+export type AlertItem = {
+  id: string;
+  rule_key: string;
+  severity: "critical" | "warning" | "info";
+  state: "open" | "acknowledged" | "resolved";
+  subject_type: string;
+  subject_id: string;
+  subject_label: string;
+  site: string | null;
+  summary: string;
+  detail: string | null;
+  value: number | null;
+  threshold: number | null;
+  occurrences: number;
+  first_seen: string;
+  last_seen: string;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  resolution: string | null;
+};
+
+export type AlertPage = {
+  counts: AlertCounts;
+  items: AlertItem[];
+};
+
+export type AlertRule = {
+  key: string;
+  label: string;
+  description: string;
+  severity: "critical" | "warning" | "info";
+  threshold: number | null;
+  unit: string | null;
+  enabled: boolean;
+};
+
+export type SnmpCredential = {
+  id: string;
+  name: string;
+  username: string;
+  auth_protocol: string;
+  priv_protocol: string;
+  device_count: number;
+};
+
+export type SoftwareChange = {
+  name: string;
+  from_version: string | null;
+  to_version: string | null;
+};
+
+export type InventoryDrift = {
+  endpoint_id: string;
+  current_at: string;
+  baseline_at: string | null;
+  added: InventoryItem[];
+  removed: InventoryItem[];
+  upgraded: SoftwareChange[];
+  unchanged: number;
+};
+
 export type AuditEvent = {
   id: string;
   actor_subject: string;
@@ -172,6 +242,8 @@ export type NetworkDevice = {
   site: string;
   management_address: string;
   snmp_port: number;
+  credential_id?: string | null;
+  credential_name?: string | null;
   vendor: string | null;
   model: string | null;
   status: string;
@@ -328,6 +400,7 @@ export const api = {
     site: string;
     management_address: string;
     snmp_port: number;
+    credential_id?: string | null;
   }) =>
     request<NetworkDevice>("/api/v1/network/devices", {
       method: "POST",
@@ -338,6 +411,74 @@ export const api = {
     request<void>(`/api/v1/network/devices/${encodeURIComponent(deviceId)}`, {
       method: "DELETE",
     }),
+
+  updateDevice: (
+    deviceId: string,
+    payload: {
+      name?: string;
+      site?: string;
+      management_address?: string;
+      snmp_port?: number;
+      credential_id?: string | null;
+    },
+  ) =>
+    request<NetworkDevice>(`/api/v1/network/devices/${encodeURIComponent(deviceId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  credentials: () =>
+    request<{ configured: boolean; items: SnmpCredential[] }>("/api/v1/network/credentials"),
+
+  createCredential: (payload: {
+    name: string;
+    username: string;
+    auth_protocol: string;
+    priv_protocol: string;
+    auth_key: string;
+    priv_key: string;
+  }) =>
+    request<SnmpCredential>("/api/v1/network/credentials", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCredential: (credentialId: string) =>
+    request<void>(`/api/v1/network/credentials/${encodeURIComponent(credentialId)}`, {
+      method: "DELETE",
+    }),
+
+  alerts: (state: "active" | "open" | "acknowledged" | "resolved" | "all" = "active") =>
+    request<AlertPage>(`/api/v1/alerts?state=${state}`),
+
+  alertSummary: () => request<{ counts: AlertCounts }>("/api/v1/alerts/summary"),
+
+  acknowledgeAlert: (alertId: string) =>
+    request<AlertItem>(`/api/v1/alerts/${encodeURIComponent(alertId)}/acknowledge`, {
+      method: "POST",
+    }),
+
+  resolveAlert: (alertId: string) =>
+    request<AlertItem>(`/api/v1/alerts/${encodeURIComponent(alertId)}/resolve`, {
+      method: "POST",
+    }),
+
+  alertRules: () => request<{ items: AlertRule[] }>("/api/v1/alerts/rules"),
+
+  updateAlertRule: (
+    key: string,
+    payload: { enabled?: boolean; severity?: string; threshold?: number },
+  ) =>
+    request<AlertRule>(`/api/v1/alerts/rules/${encodeURIComponent(key)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  sweepAlerts: () =>
+    request<{ counts: AlertCounts }>("/api/v1/alerts/sweep", { method: "POST" }),
+
+  drift: (endpointId: string) =>
+    request<InventoryDrift>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/drift`),
 
   setClassification: (interfaceId: string, classification: string) =>
     request<NetworkInterface>(`/api/v1/network/interfaces/${encodeURIComponent(interfaceId)}`, {

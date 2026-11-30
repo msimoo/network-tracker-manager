@@ -12,6 +12,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.audit import append_audit_event
 from app.audit_api import router as audit_router
+from app.alerts_api import router as alerts_router
 from app.ad import router as ad_router
 from app.auth import require_access, router as auth_router
 from app.config import get_settings
@@ -43,6 +44,7 @@ app.include_router(plans_router)
 app.include_router(endpoints_router)
 app.include_router(status_router)
 app.include_router(operations_router)
+app.include_router(alerts_router)
 
 
 class FixtureJobRequest(BaseModel):

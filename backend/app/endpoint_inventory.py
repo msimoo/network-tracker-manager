@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from app.alerts import evaluate_endpoint
 from app.database import SessionLocal
 from app.models import Endpoint, InventorySnapshot, SoftwareItem
 from app.winrm_client import InventoryResult, WinrmError, collect_inventory
@@ -50,6 +51,7 @@ def store_snapshot(
     endpoint.status = "ok"
     endpoint.last_error = None
     endpoint.last_seen_at = observed_at
+    evaluate_endpoint(session, endpoint, now=observed_at, collected=True)
     session.commit()
     return snapshot
 
@@ -69,6 +71,7 @@ def record_failure(session: Session, endpoint: Endpoint, message: str) -> Invent
     session.add(snapshot)
     endpoint.status = "error"
     endpoint.last_error = message[:255]
+    evaluate_endpoint(session, endpoint)
     session.commit()
     return snapshot
 

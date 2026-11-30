@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -9,6 +10,7 @@ from sqlalchemy import (
     JSON,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -90,6 +92,29 @@ class AuditDelivery(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class SnmpCredential(Base):
+    """A named SNMPv3 authPriv profile shared by one or more devices.
+
+    The auth and privacy keys are stored only as an encrypted token produced by
+    :mod:`app.secrets`; the plaintext never reaches the database or the API.
+    """
+
+    __tablename__ = "snmp_credentials"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    username: Mapped[str] = mapped_column(String(128))
+    auth_protocol: Mapped[str] = mapped_column(String(16), default="sha")
+    priv_protocol: Mapped[str] = mapped_column(String(16), default="aes128")
+    secret_token: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class NetworkDevice(Base):
     """A registered switch or router enrolled for read-only polling."""
 
@@ -100,6 +125,10 @@ class NetworkDevice(Base):
     site: Mapped[str] = mapped_column(String(64), index=True)
     management_address: Mapped[str] = mapped_column(String(255))
     snmp_port: Mapped[int] = mapped_column(Integer, default=161)
+    # Null means "use the server-wide collector credentials".
+    credential_id: Mapped[str | None] = mapped_column(
+        ForeignKey("snmp_credentials.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     vendor: Mapped[str | None] = mapped_column(String(64), nullable=True)
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="enrolled")
@@ -270,4 +299,55 @@ class AuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
     )
+
+
+class AlertRule(Base):
+    """Operator-tunable definition of one alert condition."""
+
+    __tablename__ = "alert_rules"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    label: Mapped[str] = mapped_column(String(128))
+    description: Mapped[str] = mapped_column(String(255))
+    severity: Mapped[str] = mapped_column(String(16), default="warning")
+    threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    unit: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class Alert(Base):
+    """One episode of one alert condition against one subject.
+
+    ``fingerprint`` identifies the condition and subject, so a repeated
+    evaluation updates the open episode instead of creating duplicates.
+    Resolving closes the episode; a later recurrence starts a new one, which
+    keeps the history readable instead of overwriting it.
+    """
+
+    __tablename__ = "alerts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(200), index=True)
+    rule_key: Mapped[str] = mapped_column(String(64), index=True)
+    severity: Mapped[str] = mapped_column(String(16), default="warning")
+    state: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    subject_type: Mapped[str] = mapped_column(String(32))
+    subject_id: Mapped[str] = mapped_column(String(64), index=True)
+    subject_label: Mapped[str] = mapped_column(String(255))
+    site: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    summary: Mapped[str] = mapped_column(String(255))
+    detail: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    occurrences: Mapped[int] = mapped_column(Integer, default=1)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    acknowledged_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolution: Mapped[str | None] = mapped_column(String(64), nullable=True)
 

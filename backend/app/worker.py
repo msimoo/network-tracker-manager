@@ -37,6 +37,10 @@ celery_app.conf.update(
             "task": "network.maintain_partitions",
             "schedule": crontab(day_of_month=1, hour=3, minute=5),
         },
+        "evaluate-alert-rules": {
+            "task": "alerts.sweep",
+            "schedule": 300.0,
+        },
     },
 )
 
@@ -100,6 +104,17 @@ def forward_audit_events() -> dict[str, int]:
     with SessionLocal() as session:
         result = forward_pending(session, sink, settings.audit_forward_batch)
     return {"sent": result.sent, "failed": result.failed, "skipped": 0}
+
+
+@celery_app.task(name="alerts.sweep")
+def sweep_alerts() -> dict[str, int]:
+    """Evaluate time-based alert rules and close alerts for removed subjects."""
+    from app.alerts import sweep
+
+    with SessionLocal() as session:
+        result = sweep(session)
+        session.commit()
+    return result
 
 
 @celery_app.task(name="plans.execute")

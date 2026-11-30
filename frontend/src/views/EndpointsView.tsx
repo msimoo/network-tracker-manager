@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
-import { ApiError, api, type EndpointSummary, type Inventory } from "../api";
+import {
+  ApiError,
+  api,
+  type EndpointSummary,
+  type Inventory,
+  type InventoryDrift,
+} from "../api";
 
 function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
@@ -38,6 +44,7 @@ export function EndpointsView({
   const [ready, setReady] = useState(false);
   const [selected, setSelected] = useState("");
   const [inventory, setInventory] = useState<Inventory | null>(null);
+  const [drift, setDrift] = useState<InventoryDrift | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
@@ -77,6 +84,29 @@ export function EndpointsView({
         setInventory(null);
         if (!(error instanceof ApiError && error.status === 404)) {
           setStatus(describe(error));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selected]);
+
+  useEffect(() => {
+    if (!selected) {
+      setDrift(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .drift(selected)
+      .then((body) => {
+        if (!cancelled) {
+          setDrift(body);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDrift(null);
         }
       });
     return () => {
@@ -138,6 +168,12 @@ export function EndpointsView({
   }
 
   const endpoint = endpoints.find((item) => item.id === selected) ?? null;
+  const collected = endpoints.filter((item) => item.snapshot_at).length;
+  const stale = endpoints.filter(
+    (item) =>
+      !item.snapshot_at || Date.now() - new Date(item.snapshot_at).getTime() > 7 * 86_400_000,
+  ).length;
+  const failed = endpoints.filter((item) => item.status === "error").length;
 
   return (
     <>
@@ -172,6 +208,83 @@ export function EndpointsView({
           )}
         </div>
       </div>
+
+      <dl className="kpis">
+        <div className="kpi">
+          <dt>Enrolled</dt>
+          <dd>
+            {endpoints.length}
+            <span className="unit">hosts</span>
+          </dd>
+        </div>
+        <div className="kpi">
+          <dt>With a snapshot</dt>
+          <dd>
+            {collected}
+            <span className="unit">collected</span>
+          </dd>
+        </div>
+        <div className={`kpi${stale > 0 ? " alert" : ""}`}>
+          <dt>Stale beyond 7 days</dt>
+          <dd>
+            {stale}
+            <span className="unit">{stale === 1 ? "host" : "hosts"}</span>
+          </dd>
+        </div>
+        <div className={`kpi${failed > 0 ? " alert" : ""}`}>
+          <dt>Failed last attempt</dt>
+          <dd>
+            {failed}
+            <span className="unit">errors</span>
+          </dd>
+        </div>
+      </dl>
+
+      {!ready && (
+        <section className="panel" aria-labelledby="winrm-title" style={{ marginBottom: 18 }}>
+          <div className="panel-head">
+            <h2 className="panel-title" id="winrm-title">
+              Collection is not configured
+            </h2>
+            <span className="chip crit">disabled</span>
+            <span className="spacer" />
+            <span className="node-kind">read-only until WinRM is enabled</span>
+          </div>
+          <ul className="rows">
+            <li>
+              <span className="row-main">
+                <strong>1. Give the collector an identity</strong>
+                <small>
+                  Set ADNMS_WINRM_USER and ADNMS_WINRM_PASSWORD to an account with remote
+                  management rights, then restart the API.
+                </small>
+              </span>
+            </li>
+            <li>
+              <span className="row-main">
+                <strong>2. Prove the transport</strong>
+                <small>
+                  Run scripts/verify_winrm.py --host &lt;host&gt;. It uses the same payload as the
+                  worker and modifies nothing.
+                </small>
+              </span>
+            </li>
+            <li>
+              <span className="row-main">
+                <strong>3. Collect once</strong>
+                <small>
+                  Collect now runs a single read-only registry query. The second snapshot is what
+                  makes drift visible.
+                </small>
+              </span>
+            </li>
+          </ul>
+          <p className="node-kind" style={{ padding: "0 16px 14px" }}>
+            The full procedure, expected output, and rollback live in
+            docs/runbooks/winrm-enablement.md.
+          </p>
+        </section>
+      )}
 
       {enrolling && (
         <form
@@ -321,6 +434,15 @@ export function EndpointsView({
                 {endpoint ? `Software — ${endpoint.hostname}` : "Software"}
               </h2>
               {inventory && <span className="chip">{inventory.item_count} apps</span>}
+              <span className="spacer" />
+              {inventory && endpoint && (
+                <a
+                  className="btn ghost tiny"
+                  href={`/api/v1/endpoints/${encodeURIComponent(endpoint.id)}/inventory.csv`}
+                >
+                  Export CSV
+                </a>
+              )}
             </div>
             {!inventory ? (
               <p className="empty">
@@ -350,6 +472,65 @@ export function EndpointsView({
                     </li>
                   ))}
                 </ul>
+                {drift && (
+                  <div className="drift-group">
+                    <h3>Changes since the previous snapshot</h3>
+                    {drift.baseline_at === null ? (
+                      <p className="node-kind">
+                        No baseline yet. One more collection gives you a comparison.
+                      </p>
+                    ) : (
+                      <>
+                        <p className="node-kind" style={{ marginTop: 0 }}>
+                          Compared with {when(drift.baseline_at)} · {drift.unchanged} unchanged
+                        </p>
+                        {drift.added.length === 0 &&
+                        drift.removed.length === 0 &&
+                        drift.upgraded.length === 0 ? (
+                          <p className="node-kind">No software changes.</p>
+                        ) : (
+                          <>
+                            {drift.added.length > 0 && (
+                              <ul className="drift-list" aria-label="Added software">
+                                {drift.added.map((item) => (
+                                  <li key={`added-${item.name}-${item.version}`}>
+                                    <span className="chip ok">added</span>
+                                    {item.name}
+                                    <em>{item.version ?? "no version"}</em>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {drift.removed.length > 0 && (
+                              <ul className="drift-list" aria-label="Removed software">
+                                {drift.removed.map((item) => (
+                                  <li key={`removed-${item.name}-${item.version}`}>
+                                    <span className="chip crit">removed</span>
+                                    {item.name}
+                                    <em>{item.version ?? "no version"}</em>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {drift.upgraded.length > 0 && (
+                              <ul className="drift-list" aria-label="Upgraded software">
+                                {drift.upgraded.map((item) => (
+                                  <li key={`upgraded-${item.name}`}>
+                                    <span className="chip warn">upgraded</span>
+                                    {item.name}
+                                    <em>
+                                      {item.from_version ?? "?"} → {item.to_version ?? "?"}
+                                    </em>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </section>
