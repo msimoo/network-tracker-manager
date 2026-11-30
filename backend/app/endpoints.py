@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, func
 
+from app.audit import append_audit_event
 from app.auth import require_access
 from app.config import get_settings
 from app.database import SessionLocal
@@ -33,6 +34,11 @@ class EndpointSummary(BaseModel):
     snapshot_at: datetime | None
     snapshot_status: str | None
     item_count: int
+
+
+class EndpointCreate(BaseModel):
+    hostname: str = Field(min_length=1, max_length=255)
+    site: str = Field(min_length=1, max_length=64)
 
 
 class EndpointList(BaseModel):
@@ -131,6 +137,88 @@ def list_endpoints(actor: AuthSession = Depends(require_access("endpoint.read"))
                 )
             )
     return EndpointList(collector_ready=settings.winrm_enabled, items=items)
+
+
+@router.post("", response_model=EndpointSummary, status_code=status.HTTP_201_CREATED)
+def enroll_endpoint(
+    payload: EndpointCreate,
+    actor: AuthSession = Depends(require_access("endpoint.change")),
+) -> EndpointSummary:
+    if payload.site not in _sites(actor):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Site is outside assigned scope"
+        )
+    with SessionLocal() as session:
+        if session.query(Endpoint).filter(Endpoint.hostname == payload.hostname).first():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An endpoint with that hostname already exists",
+            )
+        endpoint = Endpoint(
+            id=str(uuid4()),
+            hostname=payload.hostname,
+            site=payload.site,
+            status="enrolled",
+        )
+        session.add(endpoint)
+        session.commit()
+        summary = EndpointSummary(
+            id=endpoint.id,
+            hostname=endpoint.hostname,
+            site=endpoint.site,
+            os_name=None,
+            os_version=None,
+            status=endpoint.status,
+            last_error=None,
+            last_seen_at=None,
+            snapshot_at=None,
+            snapshot_status=None,
+            item_count=0,
+        )
+
+    append_audit_event(
+        actor=actor,
+        action="endpoint.enroll",
+        target_type="endpoint",
+        target_id=summary.id,
+        outcome="succeeded",
+        correlation_id=summary.id,
+        details={"site": payload.site},
+    )
+    return summary
+
+
+@router.delete("/{endpoint_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_endpoint(
+    endpoint_id: str,
+    actor: AuthSession = Depends(require_access("endpoint.change")),
+) -> None:
+    with SessionLocal() as session:
+        endpoint = _load_endpoint(session, actor, endpoint_id)
+        snapshot_ids = [
+            row[0]
+            for row in session.query(InventorySnapshot.id).filter(
+                InventorySnapshot.endpoint_id == endpoint.id
+            )
+        ]
+        if snapshot_ids:
+            session.query(SoftwareItem).filter(
+                SoftwareItem.snapshot_id.in_(snapshot_ids)
+            ).delete(synchronize_session=False)
+        session.query(InventorySnapshot).filter(
+            InventorySnapshot.endpoint_id == endpoint.id
+        ).delete(synchronize_session=False)
+        session.delete(endpoint)
+        session.commit()
+
+    append_audit_event(
+        actor=actor,
+        action="endpoint.remove",
+        target_type="endpoint",
+        target_id=endpoint_id,
+        outcome="succeeded",
+        correlation_id=endpoint_id,
+    )
 
 
 @router.get("/{endpoint_id}/inventory", response_model=InventoryView)

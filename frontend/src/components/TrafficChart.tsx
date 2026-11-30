@@ -29,13 +29,13 @@ function buildRuns(points: SamplePoint[], key: SeriesKey): Run[] {
   return runs;
 }
 
-function niceCeil(value: number) {
+function niceStep(value: number) {
   if (value <= 0) {
     return 1;
   }
   const magnitude = 10 ** Math.floor(Math.log10(value));
   const fraction = value / magnitude;
-  const steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+  const steps = [1, 2, 2.5, 5, 10];
   const step = steps.find((candidate) => fraction <= candidate) ?? 10;
   return step * magnitude;
 }
@@ -61,7 +61,10 @@ export function TrafficChart({
     (highest, point) => Math.max(highest, point.in_mbps ?? 0, point.out_mbps ?? 0),
     0,
   );
-  const scaleMax = niceCeil(peak);
+  // Four even bands, each a round number, so the axis reads 0/5/10/15/20
+  // instead of 0/3.75/7.5/11.25/15.
+  const band = niceStep(Math.max(peak, 1) / 4);
+  const scaleMax = band * 4;
   const plotWidth = WIDTH - PAD_X * 2;
   const plotHeight = HEIGHT - PAD_Y * 2;
 
@@ -102,7 +105,11 @@ export function TrafficChart({
                 strokeWidth={1}
               />
               <text x={PAD_X - 10} y={y(value) + 4} textAnchor="end" fill="#7d9199" fontSize={11}>
-                {value >= 1000 ? `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}k` : value.toFixed(0)}
+                {value >= 1000
+                ? `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}k`
+                : Number.isInteger(value)
+                  ? value.toFixed(0)
+                  : value.toFixed(1)}
               </text>
             </g>
           );

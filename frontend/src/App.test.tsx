@@ -35,6 +35,8 @@ const ADMIN = {
     "ad.user.disable",
     "ad.user.disable.approve",
     "endpoint.read",
+    "network.configure",
+    "platform.configure",
     "fixture.run",
   ],
 };
@@ -364,7 +366,9 @@ function makeApi(options: {
     }
     if (url.includes("/samples")) return jsonResponse({ interface_id: UPLINK, points: POINTS });
     if (url.includes("/interfaces")) return jsonResponse({ device_id: "d1", items: PORTS });
-    if (url.endsWith("/network/devices")) return jsonResponse({ items: [DEVICE] });
+    if (url.endsWith("/network/devices") && method === "GET") {
+      return jsonResponse({ items: [DEVICE] });
+    }
     if (url.includes("/audit/events")) return jsonResponse({ items: EVENTS });
     if (url.includes("/ad/stale-candidates")) return jsonResponse(CANDIDATES);
     if (url.endsWith("/api/v1/status")) return jsonResponse(STATUS);
@@ -389,6 +393,30 @@ function makeApi(options: {
           "CN=Alice Helpdesk Test,OU=Pilot Computers,OU=AD-NMS Lab,DC=example,DC=test",
         deduplicated: false,
       });
+    }
+    if (url.includes("/network/devices") && method === "POST") {
+      return jsonResponse(
+        { ...DEVICE, id: "d2", name: "LAB-EDGE-02", management_address: "10.20.0.12" },
+        201,
+      );
+    }
+    if (url.includes("/network/devices/") && method === "DELETE") {
+      return { ok: true, status: 204, json: async () => ({}) } as Response;
+    }
+    if (url.includes("/network/interfaces/") && method === "PATCH") {
+      return jsonResponse({ ...PORTS[0], classification: "uplink" });
+    }
+    if (url.endsWith("/api/v1/endpoints") && method === "POST") {
+      return jsonResponse(
+        { ...ENDPOINT, id: "ep-2", hostname: "LAB-CLIENT-02", item_count: 0 },
+        201,
+      );
+    }
+    if (url.includes("/operations/") && method === "POST") {
+      return jsonResponse({ operation: "purge-samples", detail: "removed 0 sample(s)", value: 0 });
+    }
+    if (url.includes("/plans/") && url.includes("/cancel") && method === "POST") {
+      return jsonResponse({ ...PLAN, state: "cancelled" });
     }
     if (url.includes("/inventory-jobs") && method === "POST") {
       return jsonResponse({ operation_id: "op-1", endpoint_id: "ep-1", status: "queued" }, 202);
@@ -702,6 +730,89 @@ describe("App", () => {
     expect(within(collectRow).getByText("locked")).toBeInTheDocument();
     const auditRow = screen.getByText("Read the audit trail").closest("li") as HTMLElement;
     expect(within(auditRow).getByText("allowed")).toBeInTheDocument();
+  });
+
+  it("enrolls a switch from the telemetry view", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Telemetry" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add device" }));
+
+    const form = await screen.findByRole("form", { name: "Enroll a network device" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "LAB-EDGE-02" } });
+    fireEvent.change(within(form).getByLabelText("Site"), { target: { value: "lab-a" } });
+    fireEvent.change(within(form).getByLabelText("Management address"), {
+      target: { value: "10.20.0.12" },
+    });
+    fireEvent.submit(form);
+
+    expect(await screen.findByText(/Enrolled LAB-EDGE-02/)).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith("/network/devices") && init?.method === "POST",
+    );
+    expect(JSON.parse(String(call?.[1]?.body)).snmp_port).toBe(161);
+  });
+
+  it("changes a port classification", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Telemetry" }));
+
+    const select = await screen.findByLabelText("Classification for Gi1/0/1");
+    fireEvent.change(select, { target: { value: "uplink" } });
+
+    expect(await screen.findByText("Port classification set to uplink.")).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH");
+    expect(JSON.parse(String(call?.[1]?.body)).classification).toBe("uplink");
+  });
+
+  it("enrolls an endpoint", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ENDPOINT_OPERATOR }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Endpoints" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add endpoint" }));
+
+    const form = await screen.findByRole("form", { name: "Enroll an endpoint" });
+    fireEvent.change(within(form).getByLabelText("Hostname"), {
+      target: { value: "LAB-CLIENT-02" },
+    });
+    fireEvent.change(within(form).getByLabelText("Site"), { target: { value: "lab-a" } });
+    fireEvent.submit(form);
+
+    // The list refresh re-renders after the message appears, so re-query on
+    // every poll instead of holding a node that React may detach.
+    await waitFor(() => expect(screen.getByText(/Enrolled LAB-CLIENT-02/)).toBeInTheDocument());
+    const call = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith("/api/v1/endpoints") && init?.method === "POST",
+    );
+    expect(JSON.parse(String(call?.[1]?.body)).site).toBe("lab-a");
+  });
+
+  it("runs retention on demand from the status view", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Status" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run purge-samples" }));
+
+    expect(await screen.findByText("purge-samples: removed 0 sample(s)")).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([url]) => String(url).includes("/operations/"));
+    expect(String(call?.[0])).toContain("purge-samples");
+  });
+
+  it("cancels a drafted plan", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByLabelText("Select Alice Helpdesk Test"));
+    fireEvent.click(await screen.findByRole("button", { name: "Create plan" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel plan" }));
+
+    expect(await screen.findByText("Plan cancelled. No account was changed.")).toBeInTheDocument();
   });
 
   it("lists audit activity newest first", async () => {

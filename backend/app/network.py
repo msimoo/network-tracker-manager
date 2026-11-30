@@ -6,14 +6,17 @@ disabled; only polling needs a working collector.
 """
 
 from datetime import datetime, timedelta, timezone
+from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, func
 
 from app.auth import require_access
 from app.config import get_settings
 from app.database import SessionLocal
+from app.audit import append_audit_event
 from app.models import AuthSession, InterfaceSample, NetworkDevice, NetworkInterface
 from app.network_collect import DeviceNotFound, poll_device_now
 from app.network_fixture import ensure_fixture, poll_device as poll_fixture_device
@@ -71,6 +74,22 @@ class InterfaceList(BaseModel):
 class SampleSeries(BaseModel):
     interface_id: str
     points: list[SamplePoint]
+
+
+CLASSIFICATIONS = ("access", "uplink", "trunk", "server", "hypervisor", "unknown")
+
+
+class DeviceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    site: str = Field(min_length=1, max_length=64)
+    management_address: str = Field(min_length=1, max_length=255)
+    snmp_port: int = Field(default=161, ge=1, le=65535)
+    vendor: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=128)
+
+
+class InterfaceUpdate(BaseModel):
+    classification: Literal["access", "uplink", "trunk", "server", "hypervisor", "unknown"]
 
 
 class PollResult(BaseModel):
@@ -233,6 +252,135 @@ def list_samples(
             .all()
         )
     return SampleSeries(interface_id=interface_id, points=[_point(row) for row in reversed(rows)])
+
+
+@router.post("/devices", response_model=DeviceSummary, status_code=status.HTTP_201_CREATED)
+def enroll_device(
+    payload: DeviceCreate,
+    actor: AuthSession = Depends(require_access("platform.configure")),
+) -> DeviceSummary:
+    if payload.site not in _sites(actor):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Site is outside assigned scope"
+        )
+    with SessionLocal() as session:
+        if session.query(NetworkDevice).filter(NetworkDevice.name == payload.name).first():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="A device with that name already exists"
+            )
+        device = NetworkDevice(
+            id=str(uuid4()),
+            name=payload.name,
+            site=payload.site,
+            management_address=payload.management_address,
+            snmp_port=payload.snmp_port,
+            vendor=payload.vendor,
+            model=payload.model,
+            status="enrolled",
+            collector="snmp",
+        )
+        session.add(device)
+        session.commit()
+        summary = DeviceSummary(
+            id=device.id,
+            name=device.name,
+            site=device.site,
+            management_address=device.management_address,
+            snmp_port=device.snmp_port,
+            vendor=device.vendor,
+            model=device.model,
+            status=device.status,
+            status_detail=None,
+            collector=device.collector,
+            last_polled_at=None,
+            interface_count=0,
+        )
+
+    append_audit_event(
+        actor=actor,
+        action="network.device.enroll",
+        target_type="network_device",
+        target_id=summary.id,
+        outcome="succeeded",
+        correlation_id=summary.id,
+        details={"site": payload.site, "address": payload.management_address},
+    )
+    return summary
+
+
+@router.delete("/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_device(
+    device_id: str,
+    actor: AuthSession = Depends(require_access("platform.configure")),
+) -> None:
+    with SessionLocal() as session:
+        device = _load_device(session, actor, device_id)
+        interface_ids = [
+            row[0]
+            for row in session.query(NetworkInterface.id).filter(
+                NetworkInterface.device_id == device.id
+            )
+        ]
+        if interface_ids:
+            session.query(InterfaceSample).filter(
+                InterfaceSample.interface_id.in_(interface_ids)
+            ).delete(synchronize_session=False)
+        session.query(NetworkInterface).filter(
+            NetworkInterface.device_id == device.id
+        ).delete(synchronize_session=False)
+        session.delete(device)
+        session.commit()
+
+    append_audit_event(
+        actor=actor,
+        action="network.device.remove",
+        target_type="network_device",
+        target_id=device_id,
+        outcome="succeeded",
+        correlation_id=device_id,
+    )
+
+
+@router.patch("/interfaces/{interface_id}", response_model=InterfaceSummary)
+def set_interface_classification(
+    interface_id: str,
+    payload: InterfaceUpdate,
+    actor: AuthSession = Depends(require_access("network.configure")),
+) -> InterfaceSummary:
+    with SessionLocal() as session:
+        interface = session.get(NetworkInterface, interface_id)
+        if interface is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Network interface not found"
+            )
+        _load_device(session, actor, interface.device_id)
+        previous = interface.classification
+        interface.classification = payload.classification
+        session.commit()
+        latest = _latest_samples(session, [interface.id]).get(interface.id)
+        summary = InterfaceSummary(
+            id=interface.id,
+            device_id=interface.device_id,
+            name=interface.name,
+            if_index=interface.if_index,
+            description=interface.description,
+            admin_status=interface.admin_status,
+            oper_status=interface.oper_status,
+            speed_mbps=interface.speed_mbps,
+            classification=interface.classification,
+            latest=latest,
+        )
+
+    append_audit_event(
+        actor=actor,
+        action="network.interface.classify",
+        target_type="network_interface",
+        target_id=interface_id,
+        outcome="succeeded",
+        correlation_id=interface_id,
+        details={"from": previous, "to": payload.classification},
+    )
+    return summary
 
 
 @router.post("/devices/{device_id}/poll", response_model=PollResult)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import {
   ApiError,
@@ -23,7 +23,13 @@ function qualityChip(quality: string | undefined) {
   return "chip warn";
 }
 
-export function NetworkView({ canPoll }: { canPoll: boolean }) {
+export function NetworkView({
+  canPoll,
+  canConfigure,
+}: {
+  canPoll: boolean;
+  canConfigure: boolean;
+}) {
   const [devices, setDevices] = useState<NetworkDevice[]>([]);
   const [deviceId, setDeviceId] = useState("");
   const [interfaces, setInterfaces] = useState<NetworkInterface[]>([]);
@@ -32,6 +38,9 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
   const [windowMinutes, setWindowMinutes] = useState(1440);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [enrolling, setEnrolling] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [form, setForm] = useState({ name: "", site: "", address: "", port: "161" });
 
   const loadDevices = useCallback(async () => {
     const body = await api.devices();
@@ -99,6 +108,61 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
     }
   }
 
+  async function enrollDevice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setStatus("");
+    try {
+      const created = await api.createDevice({
+        name: form.name.trim(),
+        site: form.site.trim(),
+        management_address: form.address.trim(),
+        snmp_port: Number(form.port) || 161,
+      });
+      setStatus(`Enrolled ${created.name} in ${created.site}. Poll it to collect interfaces.`);
+      setEnrolling(false);
+      setForm({ name: "", site: "", address: "", port: "161" });
+      await loadDevices();
+      setDeviceId(created.id);
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeDevice() {
+    if (!deviceId) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.deleteDevice(deviceId);
+      setStatus("Device removed with its stored samples.");
+      setConfirmRemove(false);
+      setDeviceId("");
+      setInterfaces([]);
+      await loadDevices();
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function classify(interfaceId: string, classification: string) {
+    setBusy(true);
+    try {
+      await api.setClassification(interfaceId, classification);
+      setStatus(`Port classification set to ${classification}.`);
+      await loadInterfaces(deviceId);
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const device = devices.find((item) => item.id === deviceId) ?? null;
   const selected = interfaces.find((item) => item.id === interfaceId) ?? null;
 
@@ -110,6 +174,15 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
           <p>64-bit interface counters polled over SNMPv3. Gaps stay gaps.</p>
         </div>
         <div className="view-actions">
+          {canConfigure && (
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setEnrolling((current) => !current)}
+            >
+              {enrolling ? "Close" : "Add device"}
+            </button>
+          )}
           {canPoll && (
             <button
               type="button"
@@ -179,7 +252,79 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
                     : "not polled yet"}
                 </span>
                 {device.status_detail && <span className="chip crit">{device.status_detail}</span>}
+                {canConfigure && (
+                  <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+                    {confirmRemove ? (
+                      <>
+                        <button type="button" className="btn ghost tiny" disabled={busy} onClick={() => void removeDevice()}>
+                          Confirm remove
+                        </button>
+                        <button type="button" className="btn ghost tiny" onClick={() => setConfirmRemove(false)}>
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="btn ghost tiny" onClick={() => setConfirmRemove(true)}>
+                        Remove device
+                      </button>
+                    )}
+                  </span>
+                )}
               </div>
+            )}
+            {enrolling && (
+              <form className="form-panel" aria-label="Enroll a network device" onSubmit={(event) => void enrollDevice(event)} style={{ margin: 16 }} >
+                <h3>Enroll a switch</h3>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <label className="field">
+                    Name
+                    <input
+                      required
+                      value={form.name}
+                      onChange={(event) => setForm({ ...form, name: event.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    Site
+                    <input
+                      required
+                      placeholder="lab-a"
+                      value={form.site}
+                      onChange={(event) => setForm({ ...form, site: event.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    Management address
+                    <input
+                      required
+                      placeholder="10.20.0.11"
+                      value={form.address}
+                      onChange={(event) => setForm({ ...form, address: event.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    SNMP port
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={form.port}
+                      onChange={(event) => setForm({ ...form, port: event.target.value })}
+                    />
+                  </label>
+                </div>
+                <p className="form-note">
+                  Collection uses the SNMPv3 credentials from the server configuration.
+                </p>
+                <div className="form-actions">
+                  <button type="submit" className="btn" disabled={busy}>
+                    Enroll
+                  </button>
+                  <button type="button" className="btn ghost" onClick={() => setEnrolling(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
             )}
           </section>
 
@@ -250,7 +395,26 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
                         </button>
                       </td>
                       <td>{item.description ?? "—"}</td>
-                      <td className="num">{item.classification}</td>
+                      <td className="num">
+                        {canConfigure ? (
+                          <select
+                            aria-label={`Classification for ${item.name}`}
+                            value={item.classification}
+                            disabled={busy}
+                            onChange={(event) => void classify(item.id, event.target.value)}
+                          >
+                            {["access", "uplink", "trunk", "server", "hypervisor", "unknown"].map(
+                              (option) => (
+                                <option key={option} value={option}>
+                                  {option}
+                                </option>
+                              ),
+                            )}
+                          </select>
+                        ) : (
+                          item.classification
+                        )}
+                      </td>
                       <td className="num right">{item.speed_mbps ? `${item.speed_mbps}` : "—"}</td>
                       <td className="num right">{mbps(item.latest?.in_mbps)}</td>
                       <td className="num right">{mbps(item.latest?.out_mbps)}</td>

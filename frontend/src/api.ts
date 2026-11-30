@@ -323,6 +323,46 @@ export const api = {
 
   devices: () => request<{ items: NetworkDevice[] }>("/api/v1/network/devices"),
 
+  createDevice: (payload: {
+    name: string;
+    site: string;
+    management_address: string;
+    snmp_port: number;
+  }) =>
+    request<NetworkDevice>("/api/v1/network/devices", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteDevice: (deviceId: string) =>
+    request<void>(`/api/v1/network/devices/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+    }),
+
+  setClassification: (interfaceId: string, classification: string) =>
+    request<NetworkInterface>(`/api/v1/network/interfaces/${encodeURIComponent(interfaceId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ classification }),
+    }),
+
+  createEndpoint: (hostname: string, site: string) =>
+    request<EndpointSummary>("/api/v1/endpoints", {
+      method: "POST",
+      body: JSON.stringify({ hostname, site }),
+    }),
+
+  deleteEndpoint: (endpointId: string) =>
+    request<void>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}`, { method: "DELETE" }),
+
+  cancelPlan: (planId: string) =>
+    request<Plan>(`/api/v1/plans/${encodeURIComponent(planId)}/cancel`, { method: "POST" }),
+
+  runOperation: (name: "purge-samples" | "maintain-partitions" | "forward-audit") =>
+    request<{ operation: string; detail: string; value: number | null }>(
+      `/api/v1/operations/${name}`,
+      { method: "POST" },
+    ),
+
   interfaces: (deviceId: string) =>
     request<{ device_id: string; items: NetworkInterface[] }>(
       `/api/v1/network/devices/${encodeURIComponent(deviceId)}/interfaces`,

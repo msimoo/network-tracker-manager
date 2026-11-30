@@ -42,6 +42,7 @@ SUCCEEDED = "succeeded"
 FAILED = "failed"
 NEEDS_REVIEW = "needs_review"
 EXPIRED = "expired"
+CANCELLED = "cancelled"
 
 
 class PlanCreate(BaseModel):
@@ -328,6 +329,39 @@ def submit_plan(
     append_audit_event(
         actor=actor,
         action="plan.submit",
+        target_type="change_plan",
+        target_id=plan_id,
+        outcome="succeeded",
+        correlation_id=plan_id,
+    )
+    return view
+
+
+@router.post("/plans/{plan_id}/cancel", response_model=PlanView)
+def cancel_plan(
+    plan_id: str,
+    actor: AuthSession = Depends(require_access("ad.user.disable")),
+) -> PlanView:
+    with SessionLocal() as session:
+        plan = _load_plan(session, plan_id)
+        if plan.requested_by != actor.subject and "ad.user.disable.approve" not in _permissions(actor):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the requester or an approver can cancel this plan",
+            )
+        if plan.state not in {DRAFT, AWAITING_APPROVAL, QUEUED}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only a plan that has not run can be cancelled",
+            )
+        plan.state = CANCELLED
+        plan.updated_at = _now()
+        session.commit()
+        view = _to_view(plan)
+
+    append_audit_event(
+        actor=actor,
+        action="plan.cancel",
         target_type="change_plan",
         target_id=plan_id,
         outcome="succeeded",

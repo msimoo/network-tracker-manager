@@ -289,8 +289,15 @@ export function App() {
         {active === "review" && (
           <ReviewView canApprove={can("ad.user.disable.approve")} subject={user.subject} />
         )}
-        {active === "telemetry" && <NetworkView canPoll={can("network.poll")} />}
-        {active === "endpoints" && <EndpointsView canCollect={can("endpoint.change")} />}
+        {active === "telemetry" && (
+          <NetworkView
+            canPoll={can("network.poll")}
+            canConfigure={can("network.configure")}
+          />
+        )}
+        {active === "endpoints" && (
+          <EndpointsView canCollect={can("endpoint.change")} canManage={can("endpoint.change")} />
+        )}
         {active === "activity" && <ActivityView />}
         {active === "status" && <StatusView permissions={user.permissions} />}
         {message && (

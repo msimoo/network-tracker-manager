@@ -38,10 +38,17 @@ function roadmapChip(status: string) {
   return "chip";
 }
 
+const OPERATIONS: { name: "purge-samples" | "maintain-partitions" | "forward-audit"; label: string; hint: string }[] = [
+  { name: "purge-samples", label: "Run retention", hint: "Drop samples past the retention window" },
+  { name: "maintain-partitions", label: "Create partitions", hint: "Add the next months before inserts miss" },
+  { name: "forward-audit", label: "Flush audit", hint: "Push any undelivered audit events" },
+];
+
 export function StatusView({ permissions }: { permissions: string[] }) {
   const [data, setData] = useState<SystemStatus | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [operationResult, setOperationResult] = useState("");
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -58,6 +65,22 @@ export function StatusView({ permissions }: { permissions: string[] }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function run(name: "purge-samples" | "maintain-partitions" | "forward-audit") {
+    setBusy(true);
+    setOperationResult("");
+    try {
+      const result = await api.runOperation(name);
+      setOperationResult(`${result.operation}: ${result.detail}`);
+      await load();
+    } catch (error) {
+      setOperationResult(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canOperate = permissions.includes("platform.configure");
 
   return (
     <>
@@ -161,6 +184,43 @@ export function StatusView({ permissions }: { permissions: string[] }) {
           </section>
         </div>
 
+        <div className="stack">
+        <section className="panel" aria-labelledby="operations-title">
+          <div className="panel-head">
+            <h2 className="panel-title" id="operations-title">
+              Operations
+            </h2>
+            <span className="spacer" />
+            <span className="node-kind">on demand</span>
+          </div>
+          <ul className="rows">
+            {OPERATIONS.map((operation) => (
+              <li key={operation.name}>
+                <span className="row-main">
+                  <strong>{operation.label}</strong>
+                  <small>{operation.hint}</small>
+                </span>
+                <span className="row-end">
+                  <button
+                    type="button"
+                    className="btn ghost tiny"
+                    aria-label={`Run ${operation.name}`}
+                    disabled={busy || !canOperate}
+                    onClick={() => void run(operation.name)}
+                  >
+                    Run
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+          {operationResult && (
+            <p className="status" style={{ margin: 12 }} role="status">
+              {operationResult}
+            </p>
+          )}
+        </section>
+
         <section className="panel" aria-labelledby="controls-title">
           <div className="panel-head">
             <h2 className="panel-title" id="controls-title">
@@ -190,6 +250,7 @@ export function StatusView({ permissions }: { permissions: string[] }) {
             })}
           </ul>
         </section>
+        </div>
       </div>
 
       {status && data && (

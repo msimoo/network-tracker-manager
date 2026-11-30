@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import { ApiError, api, type EndpointSummary, type Inventory } from "../api";
 
@@ -27,13 +27,22 @@ function age(value: string | null) {
   return `${days}d old`;
 }
 
-export function EndpointsView({ canCollect }: { canCollect: boolean }) {
+export function EndpointsView({
+  canCollect,
+  canManage,
+}: {
+  canCollect: boolean;
+  canManage: boolean;
+}) {
   const [endpoints, setEndpoints] = useState<EndpointSummary[]>([]);
   const [ready, setReady] = useState(false);
   const [selected, setSelected] = useState("");
   const [inventory, setInventory] = useState<Inventory | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [enrolling, setEnrolling] = useState(false);
+  const [form, setForm] = useState({ hostname: "", site: "" });
+  const [confirmId, setConfirmId] = useState("");
 
   const loadEndpoints = useCallback(async () => {
     const body = await api.endpoints();
@@ -92,6 +101,42 @@ export function EndpointsView({ canCollect }: { canCollect: boolean }) {
     }
   }
 
+  async function enrollEndpoint(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setStatus("");
+    try {
+      const created = await api.createEndpoint(form.hostname.trim(), form.site.trim());
+      setStatus(`Enrolled ${created.hostname} in ${created.site}.`);
+      setEnrolling(false);
+      setForm({ hostname: "", site: "" });
+      await loadEndpoints();
+      setSelected(created.id);
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeEndpoint(id: string) {
+    setBusy(true);
+    try {
+      await api.deleteEndpoint(id);
+      setStatus("Endpoint removed with its snapshots.");
+      setConfirmId("");
+      if (selected === id) {
+        setSelected("");
+        setInventory(null);
+      }
+      await loadEndpoints();
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const endpoint = endpoints.find((item) => item.id === selected) ?? null;
 
   return (
@@ -105,6 +150,15 @@ export function EndpointsView({ canCollect }: { canCollect: boolean }) {
           </p>
         </div>
         <div className="view-actions">
+          {canManage && (
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setEnrolling((current) => !current)}
+            >
+              {enrolling ? "Close" : "Add endpoint"}
+            </button>
+          )}
           {canCollect && (
             <button
               type="button"
@@ -118,6 +172,48 @@ export function EndpointsView({ canCollect }: { canCollect: boolean }) {
           )}
         </div>
       </div>
+
+      {enrolling && (
+        <form
+          className="form-panel"
+          aria-label="Enroll an endpoint"
+          onSubmit={(event) => void enrollEndpoint(event)}
+          style={{ marginBottom: 18 }}
+        >
+          <h3>Enroll an endpoint</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <label className="field">
+              Hostname
+              <input
+                required
+                placeholder="LAB-CLIENT-01"
+                value={form.hostname}
+                onChange={(event) => setForm({ ...form, hostname: event.target.value })}
+              />
+            </label>
+            <label className="field">
+              Site
+              <input
+                required
+                placeholder="lab-a"
+                value={form.site}
+                onChange={(event) => setForm({ ...form, site: event.target.value })}
+              />
+            </label>
+          </div>
+          <p className="form-note">
+            Enrollment only registers the host; collection still needs WinRM credentials.
+          </p>
+          <div className="form-actions">
+            <button type="submit" className="btn" disabled={busy}>
+              Enroll
+            </button>
+            <button type="button" className="btn ghost" onClick={() => setEnrolling(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
 
       {endpoints.length === 0 ? (
         <section className="panel">
@@ -150,6 +246,8 @@ export function EndpointsView({ canCollect }: { canCollect: boolean }) {
                     <th scope="col" className="num right">
                       Apps
                     </th>
+                    <th scope="col" />
+
                   </tr>
                 </thead>
                 <tbody>
@@ -176,6 +274,40 @@ export function EndpointsView({ canCollect }: { canCollect: boolean }) {
                         </span>
                       </td>
                       <td className="num right">{item.item_count}</td>
+                      <td>
+                        {canManage && (
+                          <span style={{ display: "flex", gap: 6 }}>
+                            {confirmId === item.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn ghost tiny"
+                                  disabled={busy}
+                                  onClick={() => void removeEndpoint(item.id)}
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn ghost tiny"
+                                  onClick={() => setConfirmId("")}
+                                >
+                                  Keep
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn ghost tiny"
+                                aria-label={`Remove ${item.hostname}`}
+                                onClick={() => setConfirmId(item.id)}
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

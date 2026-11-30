@@ -102,6 +102,23 @@ export function ReviewView({ canApprove, subject }: { canApprove: boolean; subje
     }
   }
 
+  async function cancelPlan() {
+    if (!plan) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const cancelled = await api.cancelPlan(plan.id);
+      setPlan(cancelled);
+      setStatus("Plan cancelled. No account was changed.");
+      await loadPending();
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function approvePlan(target: Plan) {
     setBusy(true);
     try {
@@ -264,15 +281,25 @@ export function ReviewView({ canApprove, subject }: { canApprove: boolean; subje
                     ))}
                   </ul>
                 )}
-                {plan.state === "draft" && (
+                {(plan.state === "draft" || plan.state === "awaiting_approval") && (
                   <div className="form-actions" style={{ marginTop: 14 }}>
+                    {plan.state === "draft" && (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() => void submitPlan()}
+                      >
+                        Submit for approval
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="btn"
+                      className="btn ghost"
                       disabled={busy}
-                      onClick={() => void submitPlan()}
+                      onClick={() => void cancelPlan()}
                     >
-                      Submit for approval
+                      Cancel plan
                     </button>
                   </div>
                 )}
