@@ -1000,9 +1000,14 @@ table.grid-table {
 }
 
 .tree-toggle .caret {
+  display: inline-flex;
+  align-items: center;
   width: 11px;
   color: var(--muted);
-  font-size: 11px;
+}
+
+.tree-toggle .caret svg {
+  display: block;
 }
 
 .node-name {

@@ -44,9 +44,17 @@ function clock(iso: string) {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function TrafficChart({ points, label }: { points: SamplePoint[]; label: string }) {
+export function TrafficChart({
+  points,
+  label,
+  emptyHint,
+}: {
+  points: SamplePoint[];
+  label: string;
+  emptyHint?: string;
+}) {
   if (points.length === 0) {
-    return <p className="empty">No samples in the selected window.</p>;
+    return <p className="empty">{emptyHint ?? "No samples in the selected window."}</p>;
   }
 
   const peak = points.reduce(

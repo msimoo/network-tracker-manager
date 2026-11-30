@@ -252,9 +252,9 @@ export function App() {
           <div className="who">
             <strong>{user.display_name}</strong>
             <span>
-              {user.scopes.length > 1
-                ? `${user.scopes[0]} +${user.scopes.length - 1}`
-                : user.scopes[0] ?? "no scope"}
+              {user.scopes.find((scope) => scope.startsWith("site:")) ??
+                user.scopes[0] ??
+                "no scope"}
             </span>
           </div>
           <button type="button" className="btn ghost tiny" onClick={() => void signOut()}>

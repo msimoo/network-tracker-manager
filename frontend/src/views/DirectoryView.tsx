@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import { ApiError, api, type DirectoryObject } from "../api";
+import { ApiError, api, type DirectoryObject, type DirectorySummary } from "../api";
 
 const ROOT_KEY = "root";
 const MAX_PAGES = 10;
@@ -30,6 +30,7 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
   const [confirmation, setConfirmation] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [summary, setSummary] = useState<DirectorySummary | null>(null);
 
   const can = (permission: string) => permissions.includes(permission);
 
@@ -49,6 +50,7 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
 
   useEffect(() => {
     void loadChildren(null).catch((error) => setStatus(describe(error)));
+    void api.summary().then(setSummary).catch(() => setSummary(null));
   }, [loadChildren]);
 
   async function toggleOu(node: DirectoryObject) {
@@ -180,7 +182,9 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
               onClick={() => void toggleOu(node)}
             >
               <span className="caret" aria-hidden="true">
-                {isOpen ? "▾" : "▸"}
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6">
+                  {isOpen ? <path d="M2 4l3 3 3-3" /> : <path d="M4 2l3 3-3 3" />}
+                </svg>
               </span>
               {node.name}
             </button>
@@ -188,6 +192,7 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
             <span className="node-name">{node.name}</span>
           )}
           <span className="node-kind">{node.object_type}</span>
+          {isOu && children && <span className="node-kind">{children.length} inside</span>}
           {node.object_type === "user" && (
             <span
               className={disabled ? "chip crit" : node.account_locked ? "chip warn" : "chip ok"}
@@ -275,7 +280,12 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
           <h2 className="panel-title" id="directory-title">
             Scoped tree
           </h2>
-          <span className="chip">read-only browse</span>
+          {summary && (
+            <span className="chip">
+              {summary.users} users · {summary.computers} computers
+              {summary.locked_users > 0 ? ` · ${summary.locked_users} locked` : ""}
+            </span>
+          )}
         </div>
         <div className="panel-body">
           <ul className="tree" aria-label="Directory tree">

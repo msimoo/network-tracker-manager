@@ -96,7 +96,7 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
     }
     let cancelled = false;
     api
-      .samples(portId)
+      .samples(portId, 1440)
       .then((body) => {
         if (!cancelled) {
           setPoints(body.points);
@@ -112,6 +112,7 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
     };
   }, [portId]);
 
+  const device = devices.find((item) => item.id === deviceId) ?? null;
   const selectedPort = ports.find((port) => port.id === portId) ?? null;
   const totalPorts = devices.reduce((sum, device) => sum + device.interface_count, 0);
   const peak = ports.reduce((highest, port) => Math.max(highest, port.latest?.in_mbps ?? 0), 0);
@@ -221,9 +222,28 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
               <h2 className="panel-title" id="traffic-title">
                 Traffic — {selectedPort?.name ?? "no port selected"}
               </h2>
-              <span className="chip">last 60 min</span>
+              <span className="chip">last 24 h</span>
+              {device?.last_polled_at && (
+                <span className="node-kind">
+                  polled{" "}
+                  {new Date(device.last_polled_at).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              )}
             </div>
-            <TrafficChart points={points} label={selectedPort?.name ?? "port"} />
+            <TrafficChart
+              points={points}
+              label={selectedPort?.name ?? "port"}
+              emptyHint="No samples in the last 24 hours. Poll the switch from Telemetry to start a series."
+            />
+            {points.length > 0 && points.length < 4 && (
+              <p className="node-kind" style={{ padding: "0 16px 14px" }}>
+                Only {points.length} sample{points.length === 1 ? "" : "s"} in this window — poll
+                again to build a series.
+              </p>
+            )}
           </section>
         </div>
 
@@ -305,6 +325,79 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
           </section>
         </div>
       </div>
+
+      {devices.length > 0 && (
+        <section className="panel" aria-labelledby="fleet-title" style={{ marginTop: 18 }}>
+          <div className="panel-head">
+            <h2 className="panel-title" id="fleet-title">
+              Fleet
+            </h2>
+            <span className="chip">
+              {devices.length} switch{devices.length === 1 ? "" : "es"}
+            </span>
+            <span className="spacer" />
+            <button type="button" className="btn ghost tiny" onClick={() => onNavigate("telemetry")}>
+              Open telemetry
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table className="grid-table">
+              <thead>
+                <tr>
+                  <th scope="col">Switch</th>
+                  <th scope="col">Site</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" className="num right">
+                    Ports
+                  </th>
+                  <th scope="col" className="num right">
+                    Last poll
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {devices.map((item) => (
+                  <tr key={item.id} className={item.id === deviceId ? "is-selected" : undefined}>
+                    <td>
+                      <button
+                        type="button"
+                        className="linkish"
+                        aria-pressed={item.id === deviceId}
+                        onClick={() => setDeviceId(item.id)}
+                      >
+                        {item.name}
+                      </button>
+                    </td>
+                    <td className="num">{item.site}</td>
+                    <td>
+                      <span
+                        className={
+                          item.status === "ok"
+                            ? "chip ok"
+                            : item.status === "error"
+                              ? "chip crit"
+                              : "chip"
+                        }
+                      >
+                        {item.status}
+                      </span>
+                    </td>
+                    <td className="num right">{item.interface_count}</td>
+                    <td className="num right">
+                      {item.last_polled_at
+                        ? new Date(item.last_polled_at).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })
+                        : "never"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {note && (
         <p role="status" className="status">

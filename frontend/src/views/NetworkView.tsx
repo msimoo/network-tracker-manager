@@ -29,6 +29,7 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
   const [interfaces, setInterfaces] = useState<NetworkInterface[]>([]);
   const [interfaceId, setInterfaceId] = useState("");
   const [points, setPoints] = useState<SamplePoint[]>([]);
+  const [windowMinutes, setWindowMinutes] = useState(1440);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -44,8 +45,8 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
     return body.items;
   }, []);
 
-  const loadSamples = useCallback(async (targetInterface: string) => {
-    const body = await api.samples(targetInterface);
+  const loadSamples = useCallback(async (targetInterface: string, minutes: number) => {
+    const body = await api.samples(targetInterface, minutes);
     setPoints(body.points);
   }, []);
 
@@ -73,8 +74,8 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
       setPoints([]);
       return;
     }
-    void loadSamples(interfaceId).catch((error) => setStatus(describe(error)));
-  }, [interfaceId, loadSamples]);
+    void loadSamples(interfaceId, windowMinutes).catch((error) => setStatus(describe(error)));
+  }, [interfaceId, windowMinutes, loadSamples]);
 
   async function pollNow() {
     if (!deviceId) {
@@ -89,7 +90,7 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
       await loadDevices();
       await loadInterfaces(deviceId);
       if (interfaceId) {
-        await loadSamples(interfaceId);
+        await loadSamples(interfaceId, windowMinutes);
       }
     } catch (error) {
       setStatus(describe(error));
@@ -188,9 +189,24 @@ export function NetworkView({ canPoll }: { canPoll: boolean }) {
                 <h2 className="panel-title" id="series-title">
                   Traffic — {selected.name}
                 </h2>
-                <span className="chip">last 60 min</span>
+                <span className="spacer" />
+                <label className="field" style={{ margin: 0 }}>
+                  <select
+                    aria-label="Traffic window"
+                    value={windowMinutes}
+                    onChange={(event) => setWindowMinutes(Number(event.target.value))}
+                  >
+                    <option value={60}>last hour</option>
+                    <option value={360}>last 6 hours</option>
+                    <option value={1440}>last 24 hours</option>
+                  </select>
+                </label>
               </div>
-              <TrafficChart points={points} label={selected.name} />
+              <TrafficChart
+                points={points}
+                label={selected.name}
+                emptyHint="No samples in this window. Poll the device to start a series."
+              />
             </section>
           )}
 
