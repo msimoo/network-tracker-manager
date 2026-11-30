@@ -1,8 +1,68 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api, type CurrentUser } from "./api";
-import { DirectoryPanel } from "./DirectoryPanel";
-import { NetworkPanel } from "./NetworkPanel";
+import { ActivityView } from "./views/ActivityView";
+import { DirectoryView } from "./views/DirectoryView";
+import { NetworkView } from "./views/NetworkView";
+import { Overview } from "./views/Overview";
+
+type View = "overview" | "directory" | "telemetry" | "activity";
+
+const NAV: { id: View; label: string; permission: string | null }[] = [
+  { id: "overview", label: "Overview", permission: null },
+  { id: "directory", label: "Directory", permission: "ad.read" },
+  { id: "telemetry", label: "Telemetry", permission: "network.read" },
+  { id: "activity", label: "Activity", permission: "audit.read" },
+];
+
+function NavIcon({ view }: { view: View }) {
+  const common = {
+    width: 16,
+    height: 16,
+    viewBox: "0 0 16 16",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.4,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+  };
+  if (view === "overview") {
+    return (
+      <svg {...common}>
+        <rect x="2" y="2" width="5" height="5" rx="1" />
+        <rect x="9" y="2" width="5" height="5" rx="1" />
+        <rect x="2" y="9" width="5" height="5" rx="1" />
+        <rect x="9" y="9" width="5" height="5" rx="1" />
+      </svg>
+    );
+  }
+  if (view === "directory") {
+    return (
+      <svg {...common}>
+        <path d="M3 3v10" />
+        <path d="M3 5h4" />
+        <path d="M3 11h4" />
+        <rect x="8" y="3.5" width="5" height="3" rx="1" />
+        <rect x="8" y="9.5" width="5" height="3" rx="1" />
+      </svg>
+    );
+  }
+  if (view === "telemetry") {
+    return (
+      <svg {...common}>
+        <path d="M1.5 9h3l2-5 3 8.5 2-3.5h3" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <path d="M2.5 4h11" />
+      <path d="M2.5 8h11" />
+      <path d="M2.5 12h6" />
+    </svg>
+  );
+}
 
 function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
@@ -12,6 +72,7 @@ export function App() {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
+  const [view, setView] = useState<View>("overview");
 
   const loadSession = useCallback(async () => {
     try {
@@ -47,86 +108,135 @@ export function App() {
     try {
       await api.signOut();
       setUser(null);
+      setView("overview");
       setMessage("Signed out");
     } catch (error) {
       setMessage(describe(error));
     }
   }
 
-  async function runFixtureJob() {
-    setMessage("Submitting fixture job…");
-    try {
-      const body = await api.runFixtureJob();
-      setMessage(`Job accepted: ${body.job_id}`);
-    } catch (error) {
-      setMessage(describe(error));
-    }
+  const can = (permission: string | null) =>
+    permission === null || Boolean(user?.permissions?.includes(permission));
+
+  if (!user) {
+    return (
+      <div className="app is-guest">
+        <header className="topbar">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+              <i />
+            </span>
+            <span className="brand-name">AD-NMS</span>
+          </div>
+          <span className="brand-sub">operations console</span>
+        </header>
+        <main className="guest">
+          <div className="guest-card">
+            <p className="eyebrow">Restricted access</p>
+            <h1>AD-NMS</h1>
+            <p>
+              {loading
+                ? "Checking session…"
+                : "Sign in to browse the directory and switch telemetry for your assigned scope."}
+            </p>
+            {!loading && (
+              <div className="guest-actions">
+                {import.meta.env.DEV && (
+                  <>
+                    <button type="button" className="btn" onClick={() => void signIn("helpdesk")}>
+                      Local fixture sign-in
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => void signIn("platform_admin")}
+                    >
+                      Platform admin sign-in
+                    </button>
+                  </>
+                )}
+                <a className="btn ghost" href="/api/v1/auth/login">
+                  Organization sign-in
+                </a>
+              </div>
+            )}
+            {message && (
+              <p role="status" className="status">
+                {message}
+              </p>
+            )}
+          </div>
+        </main>
+      </div>
+    );
   }
 
-  const can = (permission: string) => Boolean(user?.permissions?.includes(permission));
+  const available = NAV.filter((item) => can(item.permission));
+  const active = available.some((item) => item.id === view) ? view : available[0]?.id ?? "overview";
 
   return (
-    <main>
-      <p className="eyebrow">Network operations</p>
-      <h1>AD-NMS</h1>
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
+          <span className="brand-name">AD-NMS</span>
+        </div>
+        <span className="brand-sub">operations console</span>
+        <div className="topbar-right">
+          <span className="chip">{user.role.replaceAll("_", " ")}</span>
+          <div className="who">
+            <strong>{user.display_name}</strong>
+            <span>
+              {user.scopes.length > 1
+                ? `${user.scopes[0]} +${user.scopes.length - 1}`
+                : user.scopes[0] ?? "no scope"}
+            </span>
+          </div>
+          <button type="button" className="btn ghost tiny" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </div>
+      </header>
 
-      <section aria-labelledby="access-status">
-        <h2 id="access-status">Access status</h2>
-        {loading ? (
-          <p>Checking session…</p>
-        ) : user ? (
-          <>
-            <p>
-              Signed in as <strong>{user.display_name}</strong>
-            </p>
-            <dl>
-              <div>
-                <dt>Role</dt>
-                <dd>{user.role}</dd>
-              </div>
-              <div>
-                <dt>Scope</dt>
-                <dd>{user.scopes.join(", ") || "None"}</dd>
-              </div>
-            </dl>
-            <div className="actions">
-              <button className="secondary" onClick={() => void signOut()}>
-                Sign out
-              </button>
-              {user.role === "platform_admin" && (
-                <button className="secondary" onClick={() => void runFixtureJob()}>
-                  Run fixture job
-                </button>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <p>Sign in to access scoped operations.</p>
-            <div className="actions">
-              {import.meta.env.DEV && (
-                <>
-                  <button onClick={() => void signIn("helpdesk")}>Local fixture sign-in</button>
-                  <button className="secondary" onClick={() => void signIn("platform_admin")}>
-                    Platform admin sign-in
-                  </button>
-                </>
-              )}
-              <a className="button secondary" href="/api/v1/auth/login">
-                Organization sign-in
-              </a>
-            </div>
-          </>
-        )}
+      <nav className="rail" aria-label="Sections">
+        <span className="rail-label">Console</span>
+        {available.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="nav-item"
+            aria-current={active === item.id ? "page" : undefined}
+            onClick={() => setView(item.id)}
+          >
+            <NavIcon view={item.id} />
+            {item.label}
+          </button>
+        ))}
+        <dl className="rail-foot">
+          <dt>Session scope</dt>
+          <dd>{user.scopes.length > 0 ? user.scopes.join(", ") : "none assigned"}</dd>
+        </dl>
+      </nav>
+
+      <main className="content">
+        {active === "overview" && <Overview onNavigate={setView} />}
+        {active === "directory" && <DirectoryView />}
+        {active === "telemetry" && <NetworkView canPoll={can("network.poll")} />}
+        {active === "activity" && <ActivityView />}
         {message && (
           <p role="status" className="status">
             {message}
           </p>
         )}
-      </section>
-
-      {user && can("ad.read") && <DirectoryPanel />}
-      {user && can("network.read") && <NetworkPanel canPoll={can("network.poll")} />}
-    </main>
+      </main>
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { SamplePoint } from "./api";
-import { TrafficChart } from "./TrafficChart";
+import { TrafficChart } from "./components/TrafficChart";
 
 const POINTS: SamplePoint[] = [
   { collected_at: "2026-11-30T00:00:00Z", in_mbps: 96.4, out_mbps: 40.2, quality: "baseline" },

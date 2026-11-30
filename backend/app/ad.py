@@ -44,6 +44,13 @@ class DirectoryObjectPage(BaseModel):
     next_cursor: str | None
 
 
+class DirectorySummary(BaseModel):
+    ous: int
+    users: int
+    computers: int
+    locked_users: int
+
+
 class HelpdeskOperationRequest(BaseModel):
     request_key: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
@@ -335,6 +342,24 @@ def list_directory_objects(
     next_offset = offset + len(page)
     next_cursor = _encode_cursor(next_offset) if next_offset < len(visible) else None
     return DirectoryObjectPage(items=[_summarize(record) for record in page], next_cursor=next_cursor)
+
+
+@router.get("/summary", response_model=DirectorySummary)
+def summarize_directory(
+    actor: AuthSession = Depends(require_access("ad.read")),
+) -> DirectorySummary:
+    try:
+        counts = get_directory().summary(set(actor.scopes))
+    except DirectoryUnavailable as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)
+        ) from error
+    return DirectorySummary(
+        ous=counts.ous,
+        users=counts.users,
+        computers=counts.computers,
+        locked_users=counts.locked_users,
+    )
 
 
 @router.post("/users/{target_id}/reset-password", response_model=HelpdeskOperationResult)

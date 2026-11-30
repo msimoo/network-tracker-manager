@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.audit import append_audit_event
+from app.audit_api import router as audit_router
 from app.ad import router as ad_router
 from app.auth import require_access, router as auth_router
 from app.config import get_settings
@@ -31,6 +32,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(ad_router)
 app.include_router(network_router)
+app.include_router(audit_router)
 
 
 class FixtureJobRequest(BaseModel):

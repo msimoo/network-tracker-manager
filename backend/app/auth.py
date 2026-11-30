@@ -29,6 +29,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "endpoint.read",
         "network.read",
         "network.poll",
+        "audit.read",
         "fixture.run",
         "platform.configure",
     },

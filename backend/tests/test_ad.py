@@ -90,6 +90,24 @@ def test_rejects_invalid_cursor() -> None:
     assert response.json() == {"detail": "Invalid cursor"}
 
 
+def test_summarizes_scoped_objects() -> None:
+    authenticate(["ou:pilot"])
+
+    response = client.get("/api/v1/ad/summary")
+
+    assert response.status_code == 200
+    assert response.json() == {"ous": 3, "users": 2, "computers": 2, "locked_users": 1}
+
+
+def test_summary_counts_only_the_assigned_scope() -> None:
+    authenticate(["ou:legacy"])
+
+    response = client.get("/api/v1/ad/summary")
+
+    assert response.status_code == 200
+    assert response.json() == {"ous": 2, "users": 1, "computers": 0, "locked_users": 1}
+
+
 def test_denies_directory_read_without_permission() -> None:
     response = client.get("/api/v1/ad/objects")
 

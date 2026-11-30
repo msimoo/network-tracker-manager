@@ -20,6 +20,24 @@ export type DirectoryPage = {
   next_cursor: string | null;
 };
 
+export type DirectorySummary = {
+  ous: number;
+  users: number;
+  computers: number;
+  locked_users: number;
+};
+
+export type AuditEvent = {
+  id: string;
+  actor_subject: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  outcome: string;
+  correlation_id: string;
+  created_at: string;
+};
+
 export type OperationResult = {
   operation_id: string;
   target_id: string;
@@ -179,4 +197,8 @@ export const api = {
       `/api/v1/network/devices/${encodeURIComponent(deviceId)}/poll`,
       { method: "POST" },
     ),
+
+  summary: () => request<DirectorySummary>("/api/v1/ad/summary"),
+
+  events: (limit = 20) => request<{ items: AuditEvent[] }>(`/api/v1/audit/events?limit=${limit}`),
 };

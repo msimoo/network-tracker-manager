@@ -50,10 +50,22 @@ class DirectoryRecord:
     account_locked: bool | None = None
 
 
+@dataclass(frozen=True)
+class DirectoryCounts:
+    """In-scope object totals for the dashboard summary."""
+
+    ous: int
+    users: int
+    computers: int
+    locked_users: int
+
+
 class Directory(Protocol):
     def list_children(self, parent_id: str | None) -> list[DirectoryRecord]: ...
 
     def get(self, object_id: str) -> DirectoryRecord: ...
+
+    def summary(self, scopes: set[str]) -> DirectoryCounts: ...
 
     def reset_password(self, record: DirectoryRecord, new_password: str) -> None: ...
 
@@ -175,6 +187,23 @@ class FixtureDirectory:
         except KeyError as error:
             raise TargetNotFound("Directory object not found") from error
 
+    def summary(self, scopes: set[str]) -> DirectoryCounts:
+        visible = [
+            record
+            for record in self._records.values()
+            if record.scope is None or record.scope in scopes
+        ]
+        return DirectoryCounts(
+            ous=sum(1 for record in visible if record.object_type == "ou"),
+            users=sum(1 for record in visible if record.object_type == "user"),
+            computers=sum(1 for record in visible if record.object_type == "computer"),
+            locked_users=sum(
+                1
+                for record in visible
+                if record.object_type == "user" and record.account_locked
+            ),
+        )
+
     def reset_password(self, record: DirectoryRecord, new_password: str) -> None:
         self._require_user(record)
         check_password_policy(new_password)
@@ -204,6 +233,9 @@ class DisabledDirectory:
         raise DirectoryUnavailable("Active Directory integration is not configured")
 
     def get(self, object_id: str) -> DirectoryRecord:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
+    def summary(self, scopes: set[str]) -> DirectoryCounts:
         raise DirectoryUnavailable("Active Directory integration is not configured")
 
     def reset_password(self, record: DirectoryRecord, new_password: str) -> None:

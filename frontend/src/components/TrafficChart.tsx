@@ -1,4 +1,4 @@
-import type { SamplePoint } from "./api";
+import type { SamplePoint } from "../api";
 
 const WIDTH = 720;
 const HEIGHT = 220;
@@ -29,6 +29,17 @@ function buildRuns(points: SamplePoint[], key: SeriesKey): Run[] {
   return runs;
 }
 
+function niceCeil(value: number) {
+  if (value <= 0) {
+    return 1;
+  }
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  const fraction = value / magnitude;
+  const steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+  const step = steps.find((candidate) => fraction <= candidate) ?? 10;
+  return step * magnitude;
+}
+
 function clock(iso: string) {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
@@ -42,7 +53,7 @@ export function TrafficChart({ points, label }: { points: SamplePoint[]; label: 
     (highest, point) => Math.max(highest, point.in_mbps ?? 0, point.out_mbps ?? 0),
     0,
   );
-  const scaleMax = Math.max(1, Math.ceil(peak / 10) * 10);
+  const scaleMax = niceCeil(peak);
   const plotWidth = WIDTH - PAD_X * 2;
   const plotHeight = HEIGHT - PAD_Y * 2;
 
@@ -51,8 +62,8 @@ export function TrafficChart({ points, label }: { points: SamplePoint[]; label: 
   const y = (value: number) => PAD_Y + (1 - value / scaleMax) * plotHeight;
 
   const series: { key: SeriesKey; color: string; name: string }[] = [
-    { key: "in_mbps", color: "#6ee7b7", name: "Inbound" },
-    { key: "out_mbps", color: "#7dd3fc", name: "Outbound" },
+    { key: "in_mbps", color: "#e5a83c", name: "Inbound" },
+    { key: "out_mbps", color: "#6fc7ae", name: "Outbound" },
   ];
 
   const interruptions = points.filter(
@@ -79,11 +90,11 @@ export function TrafficChart({ points, label }: { points: SamplePoint[]; label: 
                 x2={WIDTH - PAD_X}
                 y1={y(value)}
                 y2={y(value)}
-                stroke="#1f3047"
+                stroke="#1a262c"
                 strokeWidth={1}
               />
-              <text x={PAD_X - 10} y={y(value) + 4} textAnchor="end" fill="#7f91a7" fontSize={11}>
-                {value.toFixed(0)}
+              <text x={PAD_X - 10} y={y(value) + 4} textAnchor="end" fill="#7d9199" fontSize={11}>
+                {value >= 1000 ? `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}k` : value.toFixed(0)}
               </text>
             </g>
           );
@@ -98,7 +109,7 @@ export function TrafficChart({ points, label }: { points: SamplePoint[]; label: 
               x2={x(index)}
               y1={PAD_Y}
               y2={HEIGHT - PAD_Y}
-              stroke="#fbbf7a"
+              stroke="#e06a5e"
               strokeWidth={1}
               strokeDasharray="3 4"
               opacity={0.6}
@@ -132,13 +143,13 @@ export function TrafficChart({ points, label }: { points: SamplePoint[]; label: 
           }),
         )}
 
-        <text x={PAD_X} y={HEIGHT - 6} fill="#7f91a7" fontSize={11}>
+        <text x={PAD_X} y={HEIGHT - 6} fill="#7d9199" fontSize={11}>
           {clock(points[0].collected_at)}
         </text>
-        <text x={WIDTH - PAD_X} y={HEIGHT - 6} textAnchor="end" fill="#7f91a7" fontSize={11}>
+        <text x={WIDTH - PAD_X} y={HEIGHT - 6} textAnchor="end" fill="#7d9199" fontSize={11}>
           {clock(points[points.length - 1].collected_at)}
         </text>
-        <text x={PAD_X} y={14} fill="#7f91a7" fontSize={11}>
+        <text x={PAD_X} y={14} fill="#7d9199" fontSize={11}>
           Mbps
         </text>
       </svg>

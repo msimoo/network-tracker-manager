@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import { ApiError, api, type DirectoryObject } from "./api";
+import { ApiError, api, type DirectoryObject } from "../api";
 
 const ROOT_KEY = "root";
 const MAX_PAGES = 10;
@@ -13,7 +13,7 @@ function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
 }
 
-export function DirectoryPanel() {
+export function DirectoryView() {
   const [childrenByParent, setChildrenByParent] = useState<Record<string, DirectoryObject[]>>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [resetTarget, setResetTarget] = useState<DirectoryObject | null>(null);
@@ -103,13 +103,13 @@ export function DirectoryPanel() {
     }
   }
 
-  function renderNode(node: DirectoryObject, depth: number): ReactNode {
+  function renderNode(node: DirectoryObject): ReactNode {
     const isOu = node.object_type === "ou";
     const isOpen = expanded.has(node.id);
     const children = childrenByParent[node.id];
     return (
       <li key={node.id}>
-        <div className="node" style={{ paddingLeft: `${depth * 18}px` }}>
+        <div className="node">
           {isOu ? (
             <button
               type="button"
@@ -117,22 +117,25 @@ export function DirectoryPanel() {
               aria-expanded={isOpen}
               onClick={() => void toggleOu(node)}
             >
-              <span aria-hidden="true">{isOpen ? "▾" : "▸"}</span> {node.name}
+              <span className="caret" aria-hidden="true">
+                {isOpen ? "▾" : "▸"}
+              </span>
+              {node.name}
             </button>
           ) : (
             <span className="node-name">{node.name}</span>
           )}
-          <span className="node-type">{node.object_type}</span>
+          <span className="node-kind">{node.object_type}</span>
           {node.object_type === "user" && (
-            <span className={node.account_locked ? "badge locked" : "badge"}>
-              {node.account_locked ? "Locked" : "Active"}
+            <span className={node.account_locked ? "chip warn" : "chip ok"}>
+              {node.account_locked ? "locked" : "active"}
             </span>
           )}
           {node.object_type === "user" && (
-            <span className="row-actions">
+            <span className="node-actions">
               <button
                 type="button"
-                className="secondary small"
+                className="btn ghost tiny"
                 aria-label={`Unlock ${node.name}`}
                 disabled={busy}
                 onClick={() => void unlockAccount(node)}
@@ -141,7 +144,7 @@ export function DirectoryPanel() {
               </button>
               <button
                 type="button"
-                className="secondary small"
+                className="btn ghost tiny"
                 aria-label={`Reset password for ${node.name}`}
                 disabled={busy}
                 onClick={() => {
@@ -159,7 +162,7 @@ export function DirectoryPanel() {
         {isOu && isOpen && children && (
           <ul className="tree">
             {children.length === 0 ? <li className="empty">No objects in scope</li> : null}
-            {children.map((child) => renderNode(child, depth + 1))}
+            {children.map((child) => renderNode(child))}
           </ul>
         )}
       </li>
@@ -167,73 +170,91 @@ export function DirectoryPanel() {
   }
 
   return (
-    <section aria-labelledby="directory-heading" className="panel">
-      <h2 id="directory-heading">Directory</h2>
-      <p>Only objects inside your assigned scope are listed.</p>
-      <ul className="tree" aria-label="Directory tree">
-        {(childrenByParent[ROOT_KEY] ?? []).map((node) => renderNode(node, 0))}
-        {childrenByParent[ROOT_KEY]?.length === 0 && <li className="empty">No objects in scope</li>}
-      </ul>
-      {status && (
-        <p role="status" className="status">
-          {status}
-        </p>
-      )}
+    <>
+      <div className="view-head">
+        <div>
+          <h1>Directory</h1>
+          <p>Objects inside your assigned scope. Expand an OU to reach its accounts and computers.</p>
+        </div>
+      </div>
 
-      {resetTarget && (
-        <form
-          className="reset-form"
-          aria-label={`Reset password for ${resetTarget.name}`}
-          onSubmit={(event) => void submitReset(event)}
-        >
-          <h3>Reset password</h3>
-          <p>{resetTarget.distinguished_name}</p>
-          <label>
-            New password
-            <input
-              type="password"
-              name="new_password"
-              autoComplete="new-password"
-              minLength={12}
-              required
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-          </label>
-          <label>
-            Confirm password
-            <input
-              type="password"
-              name="confirm_password"
-              autoComplete="new-password"
-              minLength={12}
-              required
-              value={confirmation}
-              onChange={(event) => setConfirmation(event.target.value)}
-            />
-          </label>
-          <p className="hint">
-            At least 12 characters with upper case, lower case, and a digit. The password is sent once
-            and never stored.
-          </p>
-          <div className="actions">
-            <button type="submit" disabled={busy}>
-              Reset password
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                setResetTarget(null);
-                setPassword("");
-                setConfirmation("");
-              }}
+      <section className="panel" aria-labelledby="directory-title">
+        <div className="panel-head">
+          <h2 className="panel-title" id="directory-title">
+            Scoped tree
+          </h2>
+          <span className="chip">read-only browse</span>
+        </div>
+        <div className="panel-body">
+          <ul className="tree" aria-label="Directory tree">
+            {(childrenByParent[ROOT_KEY] ?? []).map((node) => renderNode(node))}
+            {childrenByParent[ROOT_KEY]?.length === 0 && (
+              <li className="empty">No objects in scope</li>
+            )}
+          </ul>
+
+          {status && (
+            <p role="status" className="status">
+              {status}
+            </p>
+          )}
+
+          {resetTarget && (
+            <form
+              className="form-panel"
+              aria-label={`Reset password for ${resetTarget.name}`}
+              onSubmit={(event) => void submitReset(event)}
             >
-              Cancel
-            </button>
-          </div>
-        </form>
-      )}
-    </section>
+              <h3>Reset password</h3>
+              <p className="target">{resetTarget.distinguished_name}</p>
+              <label className="field">
+                New password
+                <input
+                  type="password"
+                  name="new_password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  required
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                Confirm password
+                <input
+                  type="password"
+                  name="confirm_password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  required
+                  value={confirmation}
+                  onChange={(event) => setConfirmation(event.target.value)}
+                />
+              </label>
+              <p className="form-note">
+                At least 12 characters with upper case, lower case, and a digit. The password is sent
+                once and never stored.
+              </p>
+              <div className="form-actions">
+                <button type="submit" className="btn" disabled={busy}>
+                  Reset password
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setResetTarget(null);
+                    setPassword("");
+                    setConfirmation("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </section>
+    </>
   );
 }
