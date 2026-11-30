@@ -69,7 +69,13 @@ def test_reports_lock_state_for_users() -> None:
 
     assert response.status_code == 200
     lock_state = {item["name"]: item["account_locked"] for item in response.json()["items"]}
-    assert lock_state == {"Alice Helpdesk Test": True, "Bob Warehouse": False}
+    assert lock_state == {
+        "Alice Helpdesk Test": True,
+        "Bob Warehouse": False,
+        "Dave Finance": False,
+        "Erin Temp": False,
+        "svc-backup": False,
+    }
 
 
 def test_hides_objects_outside_assigned_scope() -> None:
@@ -96,7 +102,7 @@ def test_summarizes_scoped_objects() -> None:
     response = client.get("/api/v1/ad/summary")
 
     assert response.status_code == 200
-    assert response.json() == {"ous": 3, "users": 2, "computers": 2, "locked_users": 1}
+    assert response.json() == {"ous": 3, "users": 5, "computers": 2, "locked_users": 1}
 
 
 def test_summary_counts_only_the_assigned_scope() -> None:

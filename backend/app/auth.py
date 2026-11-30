@@ -19,7 +19,7 @@ oauth = OAuth()
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "viewer": {"read", "ad.read", "endpoint.read", "network.read"},
-    "helpdesk": {"read", "ad.read", "ad.user.reset", "ad.user.unlock"},
+    "helpdesk": {"read", "ad.read", "ad.user.reset", "ad.user.unlock", "ad.user.enable"},
     "endpoint_operator": {"read", "endpoint.read", "endpoint.change"},
     "network_operator": {"read", "network.read", "network.poll", "network.change.request"},
     "network_approver": {"read", "network.read", "network.change.approve"},
@@ -29,6 +29,9 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "endpoint.read",
         "network.read",
         "network.poll",
+        "ad.user.enable",
+        "ad.user.disable",
+        "ad.user.disable.approve",
         "audit.read",
         "fixture.run",
         "platform.configure",

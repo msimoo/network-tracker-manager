@@ -18,6 +18,8 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AuthSession
 from app.network import router as network_router
+from app.plans import router as plans_router
+from app.stale import router as stale_router
 from app.worker import record_fixture_result
 
 settings = get_settings()
@@ -33,6 +35,8 @@ app.include_router(auth_router)
 app.include_router(ad_router)
 app.include_router(network_router)
 app.include_router(audit_router)
+app.include_router(stale_router)
+app.include_router(plans_router)
 
 
 class FixtureJobRequest(BaseModel):

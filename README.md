@@ -43,6 +43,27 @@ Fixture mode serves one lab tree: `AD-NMS Lab` → `Pilot Users`, `Pilot Compute
 
 Both write routes take a `request_key`, record intent before touching the directory, and return the prior result for a duplicate submission. LDAPS is not wired yet: outside fixture mode the directory module answers 503, and `ADNMS_AD_WRITE_ENABLED` gates the write routes until the lab transport and delegation checks in `docs/lab-inventory.md` pass.
 
+### Stale account review
+
+`GET /api/v1/ad/stale-candidates?days=90` classifies every in-scope user:
+
+| Status | Meaning |
+|---|---|
+| `candidate` | Observed inactivity clears the cutoff **plus** `ADNMS_STALE_TIMESTAMP_MARGIN_DAYS` (default 14), covering `lastLogonTimestamp` replication lag |
+| `manual_review` | No usable logon timestamp; never treated as inactive automatically |
+| `excluded` | Recently active, already disabled, a service account, or listed in `ADNMS_AD_PROTECTED_ACCOUNTS` — always with a reason |
+
+Disabling is a two-person operation behind `ADNMS_AD_BULK_DISABLE_ENABLED`:
+
+| Route | Notes |
+|---|---|
+| `POST /api/v1/plans` | Dry run plus draft: keeps accepted targets and excluded targets with reasons, capped by `ADNMS_PLAN_MAX_TARGETS`, and returns a canonical digest |
+| `POST /api/v1/plans/{id}/submit` | Requester only; sets `ADNMS_PLAN_TTL_HOURS` expiry and moves the plan to `awaiting_approval` |
+| `POST /api/v1/plans/{id}/approve` | Requires `ad.user.disable.approve`, a **different** operator, and the reviewed digest; queues execution |
+| `GET /api/v1/plans/{id}`, `GET /api/v1/jobs/{id}` | Plan state plus per-target outcomes |
+
+Execution claims the plan with a conditional update, then re-reads and re-classifies every target before writing. A target that logged on, was disabled, moved out of scope, or became protected between review and execution is recorded as `skipped` with a detail code rather than acted on. Final states are `succeeded`, `failed`, or `needs_review` for mixed results, and every write is audited under the approving operator with the plan ID as correlation ID. `POST /api/v1/ad/users/{id}/enable` is the scoped recovery path.
+
 ## Network telemetry module
 
 Fixture mode enrolls two switches — `LAB-CORE-01` in `site:lab-a` and `LAB-ACCESS-02` in `site:lab-b` — with 39 minutes of seeded history. The history deliberately contains one collection gap and one agent restart so the quality flags and chart gaps can be reviewed without lab hardware.

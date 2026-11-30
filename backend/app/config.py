@@ -1,8 +1,9 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import Field, SecretStr, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,6 +33,12 @@ class Settings(BaseSettings):
     oidc_role_map: dict[str, str] = Field(default_factory=dict)
     oidc_scope_map: dict[str, list[str]] = Field(default_factory=dict)
     ad_write_enabled: bool = False
+    ad_bulk_disable_enabled: bool = False
+    ad_protected_accounts: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    stale_default_days: int = Field(default=90, ge=30, le=730)
+    stale_timestamp_margin_days: int = Field(default=14, ge=0, le=60)
+    plan_max_targets: int = Field(default=25, ge=1, le=100)
+    plan_ttl_hours: int = Field(default=24, ge=1, le=168)
     snmp_enabled: bool = False
     snmp_username: str | None = None
     snmp_auth_protocol: str = "sha"
@@ -41,6 +48,14 @@ class Settings(BaseSettings):
     snmp_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
     snmp_retries: int = Field(default=1, ge=0, le=5)
     snmp_max_interfaces: int = Field(default=512, ge=1, le=4096)
+
+    @field_validator("ad_protected_accounts", mode="before")
+    @classmethod
+    def split_protected_accounts(cls, value: object) -> object:
+        """Accept a comma-separated env value as well as a JSON list."""
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
 
     @model_validator(mode="after")
     def reject_development_secret_outside_fixture_mode(self) -> "Settings":

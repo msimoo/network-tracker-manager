@@ -8,6 +8,7 @@ is signed off.
 """
 
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from threading import Lock
 from typing import Literal, Protocol
@@ -15,6 +16,10 @@ from typing import Literal, Protocol
 from app.config import get_settings
 
 ObjectType = Literal["ou", "user", "computer"]
+
+
+def _days_ago(days: int) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(days=days)
 
 
 class DirectoryError(Exception):
@@ -48,6 +53,9 @@ class DirectoryRecord:
     distinguished_name: str
     scope: str | None = None
     account_locked: bool | None = None
+    enabled: bool = True
+    last_logon_at: datetime | None = None
+    protected_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,9 +75,15 @@ class Directory(Protocol):
 
     def summary(self, scopes: set[str]) -> DirectoryCounts: ...
 
+    def list_users(self, scopes: set[str]) -> list[DirectoryRecord]: ...
+
     def reset_password(self, record: DirectoryRecord, new_password: str) -> None: ...
 
     def unlock(self, record: DirectoryRecord) -> bool: ...
+
+    def disable(self, record: DirectoryRecord) -> bool: ...
+
+    def enable(self, record: DirectoryRecord) -> bool: ...
 
 
 def check_password_policy(password: str) -> None:
@@ -133,6 +147,7 @@ def _seed_records() -> dict[str, DirectoryRecord]:
             distinguished_name=f"CN=Alice Helpdesk Test,{users_dn}",
             scope="ou:pilot",
             account_locked=True,
+            last_logon_at=_days_ago(131),
         ),
         "00000000-0000-0000-0000-000000000202": DirectoryRecord(
             id="00000000-0000-0000-0000-000000000202",
@@ -142,6 +157,38 @@ def _seed_records() -> dict[str, DirectoryRecord]:
             distinguished_name=f"CN=Bob Warehouse,{users_dn}",
             scope="ou:pilot",
             account_locked=False,
+            last_logon_at=_days_ago(2),
+        ),
+        "00000000-0000-0000-0000-000000000203": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000203",
+            parent_id="00000000-0000-0000-0000-000000000101",
+            object_type="user",
+            name="Dave Finance",
+            distinguished_name=f"CN=Dave Finance,{users_dn}",
+            scope="ou:pilot",
+            account_locked=False,
+            last_logon_at=_days_ago(118),
+        ),
+        "00000000-0000-0000-0000-000000000204": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000204",
+            parent_id="00000000-0000-0000-0000-000000000101",
+            object_type="user",
+            name="svc-backup",
+            distinguished_name=f"CN=svc-backup,{users_dn}",
+            scope="ou:pilot",
+            account_locked=False,
+            last_logon_at=_days_ago(400),
+            protected_reason="service_account",
+        ),
+        "00000000-0000-0000-0000-000000000205": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000205",
+            parent_id="00000000-0000-0000-0000-000000000101",
+            object_type="user",
+            name="Erin Temp",
+            distinguished_name=f"CN=Erin Temp,{users_dn}",
+            scope="ou:pilot",
+            account_locked=False,
+            last_logon_at=None,
         ),
         "00000000-0000-0000-0000-000000000301": DirectoryRecord(
             id="00000000-0000-0000-0000-000000000301",
@@ -167,6 +214,7 @@ def _seed_records() -> dict[str, DirectoryRecord]:
             distinguished_name=f"CN=Carol Legacy,{legacy_dn}",
             scope="ou:legacy",
             account_locked=True,
+            last_logon_at=_days_ago(240),
         ),
     }
 
@@ -204,6 +252,13 @@ class FixtureDirectory:
             ),
         )
 
+    def list_users(self, scopes: set[str]) -> list[DirectoryRecord]:
+        return [
+            record
+            for record in self._records.values()
+            if record.object_type == "user" and record.scope is not None and record.scope in scopes
+        ]
+
     def reset_password(self, record: DirectoryRecord, new_password: str) -> None:
         self._require_user(record)
         check_password_policy(new_password)
@@ -218,6 +273,24 @@ class FixtureDirectory:
             if not current.account_locked:
                 return False
             self._records[record.id] = replace(current, account_locked=False)
+            return True
+
+    def disable(self, record: DirectoryRecord) -> bool:
+        self._require_user(record)
+        with self._lock:
+            current = self._records[record.id]
+            if not current.enabled:
+                return False
+            self._records[record.id] = replace(current, enabled=False)
+            return True
+
+    def enable(self, record: DirectoryRecord) -> bool:
+        self._require_user(record)
+        with self._lock:
+            current = self._records[record.id]
+            if current.enabled:
+                return False
+            self._records[record.id] = replace(current, enabled=True)
             return True
 
     @staticmethod
@@ -238,10 +311,19 @@ class DisabledDirectory:
     def summary(self, scopes: set[str]) -> DirectoryCounts:
         raise DirectoryUnavailable("Active Directory integration is not configured")
 
+    def list_users(self, scopes: set[str]) -> list[DirectoryRecord]:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
     def reset_password(self, record: DirectoryRecord, new_password: str) -> None:
         raise DirectoryUnavailable("Active Directory integration is not configured")
 
     def unlock(self, record: DirectoryRecord) -> bool:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
+    def disable(self, record: DirectoryRecord) -> bool:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
+    def enable(self, record: DirectoryRecord) -> bool:
         raise DirectoryUnavailable("Active Directory integration is not configured")
 
 

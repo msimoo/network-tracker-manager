@@ -27,6 +27,56 @@ export type DirectorySummary = {
   locked_users: number;
 };
 
+export type StaleCandidate = {
+  id: string;
+  name: string;
+  distinguished_name: string;
+  last_logon_at: string | null;
+  days_inactive: number | null;
+  status: "candidate" | "manual_review" | "excluded";
+  reason: string | null;
+};
+
+export type StaleCandidates = {
+  cutoff_days: number;
+  margin_days: number;
+  can_disable: boolean;
+  items: StaleCandidate[];
+};
+
+export type PlanTarget = {
+  id: string;
+  name: string;
+  distinguished_name: string;
+  last_logon_at: string | null;
+  days_inactive: number | null;
+};
+
+export type PlanResult = {
+  target_id: string;
+  target_name: string;
+  outcome: string;
+  detail_code: string | null;
+  created_at: string;
+};
+
+export type Plan = {
+  id: string;
+  action: string;
+  state: string;
+  requested_by: string;
+  approved_by: string | null;
+  digest: string;
+  parameters: Record<string, number>;
+  accepted: PlanTarget[];
+  excluded: { id: string; name: string; reason: string }[];
+  results: PlanResult[];
+  result_summary: Record<string, number> | null;
+  created_at: string;
+  approved_at: string | null;
+  expires_at: string | null;
+};
+
 export type AuditEvent = {
   id: string;
   actor_subject: string;
@@ -136,11 +186,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   me: () => request<CurrentUser>("/api/v1/auth/me"),
 
-  signInLocally: (role: "helpdesk" | "platform_admin") =>
+  signInLocally: (
+    role: "helpdesk" | "platform_admin",
+    identity?: { subject: string; display_name: string },
+  ) =>
     request<{ csrf_token: string }>("/api/v1/auth/dev-session", {
       method: "POST",
       body: JSON.stringify({
         role,
+        ...identity,
         scopes:
           role === "platform_admin"
             ? ["fixture:local", "ou:pilot", "site:lab-a", "site:lab-b"]
@@ -201,4 +255,29 @@ export const api = {
   summary: () => request<DirectorySummary>("/api/v1/ad/summary"),
 
   events: (limit = 20) => request<{ items: AuditEvent[] }>(`/api/v1/audit/events?limit=${limit}`),
+
+  staleCandidates: (days: number) =>
+    request<StaleCandidates>(`/api/v1/ad/stale-candidates?days=${days}`),
+
+  createPlan: (targetIds: string[], cutoffDays: number) =>
+    request<Plan>("/api/v1/plans", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "ad.disable",
+        target_ids: targetIds,
+        cutoff_days: cutoffDays,
+      }),
+    }),
+
+  plans: (state?: string) =>
+    request<Plan[]>(`/api/v1/plans${state ? `?state=${state}` : ""}`),
+
+  submitPlan: (planId: string) =>
+    request<Plan>(`/api/v1/plans/${encodeURIComponent(planId)}/submit`, { method: "POST" }),
+
+  approvePlan: (planId: string, digest: string) =>
+    request<Plan>(`/api/v1/plans/${encodeURIComponent(planId)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ digest }),
+    }),
 };

@@ -44,6 +44,14 @@ def poll_network_device(device_id: str) -> int:
     return poll_device_now(device_id)
 
 
+@celery_app.task(name="plans.execute")
+def execute_change_plan(plan_id: str) -> None:
+    """Execute an approved plan; the executor claims it atomically."""
+    from app.plans import execute_plan
+
+    execute_plan(plan_id)
+
+
 @celery_app.task(name="network.poll_all")
 def poll_all_network_devices() -> dict[str, int]:
     """Scheduled sweep over SNMP-enrolled devices.

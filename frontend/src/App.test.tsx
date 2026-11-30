@@ -22,7 +22,22 @@ const ADMIN = {
   display_name: "Fixture User",
   role: "platform_admin",
   scopes: ["fixture:local", "ou:pilot", "site:lab-a"],
-  permissions: ["read", "ad.read", "network.read", "network.poll", "audit.read", "fixture.run"],
+  permissions: [
+    "read",
+    "ad.read",
+    "network.read",
+    "network.poll",
+    "audit.read",
+    "ad.user.disable",
+    "ad.user.disable.approve",
+    "fixture.run",
+  ],
+};
+
+const APPROVER = {
+  ...ADMIN,
+  subject: "fixture-approver",
+  display_name: "A. Approver",
 };
 
 const LAB = {
@@ -151,6 +166,57 @@ const EVENTS = [
   },
 ];
 
+const CANDIDATES = {
+  cutoff_days: 90,
+  margin_days: 14,
+  can_disable: true,
+  items: [
+    {
+      id: ALICE,
+      name: "Alice Helpdesk Test",
+      distinguished_name: "CN=Alice Helpdesk Test,OU=Pilot Users,OU=AD-NMS Lab,DC=example,DC=test",
+      last_logon_at: "2026-07-22T00:00:00Z",
+      days_inactive: 131,
+      status: "candidate",
+      reason: null,
+    },
+    {
+      id: "00000000-0000-0000-0000-000000000204",
+      name: "svc-backup",
+      distinguished_name: "CN=svc-backup,OU=Pilot Users,OU=AD-NMS Lab,DC=example,DC=test",
+      last_logon_at: "2025-10-26T00:00:00Z",
+      days_inactive: 400,
+      status: "excluded",
+      reason: "service_account",
+    },
+  ],
+};
+
+const PLAN = {
+  id: "plan-1",
+  action: "ad.disable",
+  state: "awaiting_approval",
+  requested_by: "fixture-user",
+  approved_by: null,
+  digest: "a".repeat(64),
+  parameters: { cutoff_days: 90, margin_days: 14 },
+  accepted: [
+    {
+      id: ALICE,
+      name: "Alice Helpdesk Test",
+      distinguished_name: "CN=Alice Helpdesk Test,OU=Pilot Users,OU=AD-NMS Lab,DC=example,DC=test",
+      last_logon_at: "2026-07-22T00:00:00Z",
+      days_inactive: 131,
+    },
+  ],
+  excluded: [],
+  results: [],
+  result_summary: null,
+  created_at: "2026-11-30T00:00:00Z",
+  approved_at: null,
+  expires_at: "2026-12-01T00:00:00Z",
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
   return { ok: status < 400, status, json: async () => body } as Response;
 }
@@ -169,7 +235,15 @@ function stubFetch(handler: Handler) {
   return mock;
 }
 
-function makeApi(options: { user: typeof HELPDESK | typeof ADMIN; locked?: boolean }): Handler {
+type SessionUser = {
+  subject: string;
+  display_name: string;
+  role: string;
+  scopes: string[];
+  permissions: string[];
+};
+
+function makeApi(options: { user: SessionUser; locked?: boolean }): Handler {
   const state = { locked: options.locked ?? true };
 
   return (url, init) => {
@@ -217,6 +291,31 @@ function makeApi(options: { user: typeof HELPDESK | typeof ADMIN; locked?: boole
     if (url.includes("/interfaces")) return jsonResponse({ device_id: "d1", items: PORTS });
     if (url.endsWith("/network/devices")) return jsonResponse({ items: [DEVICE] });
     if (url.includes("/audit/events")) return jsonResponse({ items: EVENTS });
+    if (url.includes("/ad/stale-candidates")) return jsonResponse(CANDIDATES);
+    if (url.includes("/plans") && method === "POST" && url.endsWith("/plans")) {
+      return jsonResponse({ ...PLAN, state: "draft", requested_by: options.user.subject }, 201);
+    }
+    if (url.includes("/submit") && method === "POST") {
+      return jsonResponse({ ...PLAN, requested_by: options.user.subject });
+    }
+    if (url.includes("/approve") && method === "POST") {
+      return jsonResponse({
+        ...PLAN,
+        state: "succeeded",
+        approved_by: options.user.subject,
+        results: [
+          {
+            target_id: ALICE,
+            target_name: "Alice Helpdesk Test",
+            outcome: "disabled",
+            detail_code: null,
+            created_at: "2026-11-30T00:12:00Z",
+          },
+        ],
+        result_summary: { disabled: 1, skipped: 0, failed: 0 },
+      });
+    }
+    if (url.includes("/plans")) return jsonResponse([PLAN]);
     return jsonResponse({ detail: "Not found" }, 404);
   };
 }
@@ -359,6 +458,51 @@ describe("App", () => {
     ).toBeInTheDocument();
     const pollCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/poll"));
     expect(pollCall?.[1]?.method).toBe("POST");
+  });
+
+  it("lists inactivity candidates and drafts a plan", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+
+    expect(await screen.findByText("svc-backup")).toBeInTheDocument();
+    expect(screen.getByText("service account")).toBeInTheDocument();
+    expect(screen.getByRole("combobox")).toHaveValue("90");
+    fireEvent.click(screen.getByLabelText("Select Alice Helpdesk Test"));
+    expect(screen.getByLabelText("Select Alice Helpdesk Test")).toBeChecked();
+    expect(screen.getByLabelText("Select svc-backup")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Create plan" }));
+
+    expect(await screen.findByText(/Plan drafted for 1 account/)).toBeInTheDocument();
+    const createCall = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith("/plans") && init?.method === "POST",
+    );
+    expect(JSON.parse(String(createCall?.[1]?.body)).target_ids).toEqual([ALICE]);
+    expect(await screen.findByText("1 accepted · 0 excluded · requested by fixture-user")).toBeInTheDocument();
+  });
+
+  it("marks your own plan as needing a different operator", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+
+    const approve = await screen.findByRole("button", { name: "Approve plan plan-1" });
+    expect(approve).toBeDisabled();
+    expect(approve).toHaveTextContent("Own plan");
+  });
+
+  it("approves a pending plan as a second operator", async () => {
+    const fetchMock = stubFetch(makeApi({ user: APPROVER }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve plan plan-1" }));
+
+    expect(await screen.findByText("Plan succeeded.")).toBeInTheDocument();
+    const approveCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/approve"));
+    expect(JSON.parse(String(approveCall?.[1]?.body)).digest).toBe(PLAN.digest);
   });
 
   it("lists audit activity newest first", async () => {

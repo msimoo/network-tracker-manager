@@ -242,7 +242,7 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
                   <div className="attn-item">
                     <span className="attn-count">{locked}</span>
                     <span className="attn-copy">
-                      <strong>Locked accounts</strong>
+                      <strong>Accounts locked out</strong>
                       <small>Sign-in blocked until unlocked</small>
                     </span>
                     <button

@@ -134,6 +134,54 @@ class InterfaceSample(Base):
     quality: Mapped[str] = mapped_column(String(24))
 
 
+class ChangePlan(Base):
+    """A reviewed batch of scoped directory changes.
+
+    The accepted target list is frozen at creation together with a canonical
+    digest; approval binds to that digest so a plan cannot change after it has
+    been reviewed. Execution re-reads every target before writing.
+    """
+
+    __tablename__ = "change_plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    action: Mapped[str] = mapped_column(String(32))
+    state: Mapped[str] = mapped_column(String(32), index=True)
+    requested_by: Mapped[str] = mapped_column(String(255), index=True)
+    requested_by_role: Mapped[str] = mapped_column(String(32))
+    approved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scope_snapshot: Mapped[list[str]] = mapped_column(JSON)
+    parameters: Mapped[dict[str, int]] = mapped_column(JSON)
+    accepted: Mapped[list[dict[str, str]]] = mapped_column(JSON)
+    excluded: Mapped[list[dict[str, str]]] = mapped_column(JSON)
+    digest: Mapped[str] = mapped_column(String(64))
+    result_summary: Mapped[dict[str, int] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PlanResult(Base):
+    """Per-target outcome for one executed plan."""
+
+    __tablename__ = "plan_results"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    plan_id: Mapped[str] = mapped_column(ForeignKey("change_plans.id", ondelete="CASCADE"), index=True)
+    target_id: Mapped[str] = mapped_column(String(64))
+    target_name: Mapped[str] = mapped_column(String(255))
+    outcome: Mapped[str] = mapped_column(String(32))
+    detail_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 

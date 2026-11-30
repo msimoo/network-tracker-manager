@@ -26,7 +26,7 @@ from app.models import AdOperation, AuthSession
 settings = get_settings()
 router = APIRouter(prefix="/api/v1/ad", tags=["active-directory"])
 
-HelpdeskAction = Literal["reset_password", "unlock"]
+HelpdeskAction = Literal["reset_password", "unlock", "enable"]
 HelpdeskOutcome = Literal["succeeded", "failed", "rejected"]
 
 
@@ -379,6 +379,25 @@ def reset_user_password(
         )
     finally:
         del password
+
+
+@router.post("/users/{target_id}/enable", response_model=HelpdeskOperationResult)
+def enable_user(
+    target_id: str,
+    request: HelpdeskOperationRequest,
+    actor: AuthSession = Depends(require_access("ad.user.enable")),
+) -> HelpdeskOperationResult:
+    def mutate(record: DirectoryRecord) -> str | None:
+        changed = get_directory().enable(record)
+        return None if changed else "already_enabled"
+
+    return _execute_helpdesk_action(
+        actor=actor,
+        action="enable",
+        target_id=target_id,
+        request_key=request.request_key,
+        mutate=mutate,
+    )
 
 
 @router.post("/users/{target_id}/unlock", response_model=HelpdeskOperationResult)

@@ -5,12 +5,14 @@ import { ActivityView } from "./views/ActivityView";
 import { DirectoryView } from "./views/DirectoryView";
 import { NetworkView } from "./views/NetworkView";
 import { Overview } from "./views/Overview";
+import { ReviewView } from "./views/ReviewView";
 
-type View = "overview" | "directory" | "telemetry" | "activity";
+type View = "overview" | "directory" | "review" | "telemetry" | "activity";
 
 const NAV: { id: View; label: string; permission: string | null }[] = [
   { id: "overview", label: "Overview", permission: null },
   { id: "directory", label: "Directory", permission: "ad.read" },
+  { id: "review", label: "Review", permission: "ad.read" },
   { id: "telemetry", label: "Telemetry", permission: "network.read" },
   { id: "activity", label: "Activity", permission: "audit.read" },
 ];
@@ -94,10 +96,13 @@ export function App() {
     });
   }, [loadSession]);
 
-  async function signIn(role: "helpdesk" | "platform_admin") {
+  async function signIn(
+    role: "helpdesk" | "platform_admin",
+    identity?: { subject: string; display_name: string },
+  ) {
     setMessage("");
     try {
-      await api.signInLocally(role);
+      await api.signInLocally(role, identity);
       await loadSession();
     } catch (error) {
       setMessage(describe(error));
@@ -155,6 +160,18 @@ export function App() {
                       onClick={() => void signIn("platform_admin")}
                     >
                       Platform admin sign-in
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() =>
+                        void signIn("platform_admin", {
+                          subject: "fixture-approver",
+                          display_name: "A. Approver",
+                        })
+                      }
+                    >
+                      Approver sign-in
                     </button>
                   </>
                 )}
@@ -229,6 +246,9 @@ export function App() {
       <main className="content">
         {active === "overview" && <Overview onNavigate={setView} />}
         {active === "directory" && <DirectoryView />}
+        {active === "review" && (
+          <ReviewView canApprove={can("ad.user.disable.approve")} subject={user.subject} />
+        )}
         {active === "telemetry" && <NetworkView canPoll={can("network.poll")} />}
         {active === "activity" && <ActivityView />}
         {message && (
