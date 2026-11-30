@@ -46,10 +46,10 @@ transport evidence table.
 
 | Step | Command | Evidence to keep |
 |---|---|---|
-| LDAPS bind and scoped read | `uv run --project backend python scripts/verify_ldaps.py` | Full output, including the per-scope counts and the GUID lookup line |
+| LDAPS bind and scoped read | `uv run --project backend python backend/scripts/verify_ldaps.py` | Full output, including the per-scope counts and the GUID lookup line |
 | LDAPS denied write outside the pilot OU | Attempt one unlock against an account in a non-delegated OU | Expected denial message, no change on the DC |
 | LDAPS certificate rejection | Point `ADNMS_AD_LDAP_HOST` at a name the certificate does not cover, then revert | Connection failure, never a successful bind |
-| WinRM collection | `uv run --project backend python scripts/verify_winrm.py --host <alias>` | Elapsed time, OS string, application count |
+| WinRM collection | `uv run --project backend python backend/scripts/verify_winrm.py --host <alias>` | Elapsed time, OS string, application count |
 | WinRM denied identity | Run the same command with an account that has no WinRM rights | Connection refused or authorization failure |
 | WinRM offline target | Stop the target, collect again | Endpoint shows `error`, previous snapshot still readable |
 

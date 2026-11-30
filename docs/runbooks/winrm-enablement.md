@@ -33,7 +33,7 @@ password.
 ## Preflight
 
 ```bash
-uv run --project backend python scripts/verify_winrm.py --host LAB-CLIENT-01
+uv run --project backend python backend/scripts/verify_winrm.py --host LAB-CLIENT-01
 ```
 
 Runs the same fixed, read-only payload the worker uses:
@@ -68,7 +68,7 @@ Common failures:
 1. Enroll the host:
 
    ```bash
-   uv run --project backend python scripts/enroll_endpoint.py --hostname LAB-CLIENT-01 --site lab-a
+   uv run --project backend python backend/scripts/enroll_endpoint.py --hostname LAB-CLIENT-01 --site lab-a
    ```
 
 2. Sign in as **Endpoint operator** and open **Endpoints**. The header must read

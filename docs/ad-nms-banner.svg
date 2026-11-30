@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="248" viewBox="0 0 960 248">
+  <defs>
+    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#0b1427"/>
+      <stop offset="1" stop-color="#122b39"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#9fc9dd" stroke-opacity=".09"/>
+    </pattern>
+  </defs>
+  <rect width="960" height="248" rx="22" fill="url(#background)"/>
+  <svg x="480" width="478" height="248">
+    <rect width="478" height="248" fill="url(#grid)"/>
+    <circle cx="253" cy="124" r="82" fill="#122a3a" stroke="#25475b"/>
+    <circle cx="253" cy="124" r="102" fill="none" stroke="#34566a" stroke-dasharray="3 8"/>
+    <path d="M58 77H147L185 124H226M58 171H147L185 124M280 124H322L363 77H433M322 124L363 171H433"
+          fill="none" stroke="#6be3c5" stroke-width="2"/>
+    <g fill="#122b39" stroke="#6be3c5" stroke-width="2">
+      <circle cx="58" cy="77" r="8"/>
+      <circle cx="58" cy="171" r="8"/>
+      <circle cx="433" cy="77" r="8"/>
+      <circle cx="433" cy="171" r="8"/>
+    </g>
+    <rect x="225" y="96" width="56" height="56" rx="13" fill="#6be3c5"/>
+    <path d="M236 125H244L249 114L256 136L262 123H270" fill="none" stroke="#102537"
+          stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <path d="M55 63H102" stroke="#6be3c5" stroke-width="3" stroke-linecap="round"/>
+  <text x="52" y="139" fill="#f2f8ff" font-family="Segoe UI, Arial, sans-serif" font-weight="700"
+        font-size="67">AD-NMS</text>
+  <text x="55" y="180" fill="#b9d2e3" font-family="Segoe UI, Arial, sans-serif"
+        font-size="25">Network Tracker &amp; Manager</text>
+</svg>

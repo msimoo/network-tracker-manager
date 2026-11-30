@@ -39,7 +39,7 @@ without StartTLS.
 ## Preflight
 
 ```bash
-uv run --project backend python scripts/verify_ldaps.py
+uv run --project backend python backend/scripts/verify_ldaps.py
 ```
 
 Reads only — no account is modified. Expected shape:
