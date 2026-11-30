@@ -5,10 +5,11 @@ from celery.schedules import crontab
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
-from app.database import SessionLocal
+from app.audit_forward import build_sink, forward_pending
+from app.database import SessionLocal, maintenance_session
 from app.models import FixtureResult, NetworkDevice
 from app.network_collect import poll_device_now
-from app.network_retention import purge_samples
+from app.network_retention import ensure_partitions, purge_samples
 from app.snmp_client import SnmpError
 
 settings = get_settings()
@@ -27,6 +28,14 @@ celery_app.conf.update(
         "purge-network-samples": {
             "task": "network.purge_samples",
             "schedule": crontab(hour=3, minute=15),
+        },
+        "forward-audit-events": {
+            "task": "audit.forward",
+            "schedule": 300.0,
+        },
+        "maintain-sample-partitions": {
+            "task": "network.maintain_partitions",
+            "schedule": crontab(day_of_month=1, hour=3, minute=5),
         },
     },
 )
@@ -61,12 +70,36 @@ def collect_endpoint_inventory(endpoint_id: str, operation_id: str | None = None
 @celery_app.task(name="network.purge_samples")
 def purge_network_samples() -> int:
     """Drop samples older than the retention window, in bounded batches."""
+    with maintenance_session() as maintenance:
+        if maintenance is not None:
+            ensure_partitions(maintenance)
+        with SessionLocal() as session:
+            return purge_samples(
+                session,
+                settings.telemetry_retention_days,
+                settings.telemetry_purge_batch,
+                partition_session=maintenance,
+            )
+
+
+@celery_app.task(name="network.maintain_partitions")
+def maintain_sample_partitions() -> list[str]:
+    """Create the next months before inserts can miss a partition."""
+    with maintenance_session() as maintenance:
+        if maintenance is None:
+            return []
+        return ensure_partitions(maintenance, months_ahead=3)
+
+
+@celery_app.task(name="audit.forward")
+def forward_audit_events() -> dict[str, int]:
+    """Push undelivered audit events to the configured syslog receiver."""
+    sink = build_sink()
+    if sink is None:
+        return {"sent": 0, "failed": 0, "skipped": 1}
     with SessionLocal() as session:
-        return purge_samples(
-            session,
-            settings.telemetry_retention_days,
-            settings.telemetry_purge_batch,
-        )
+        result = forward_pending(session, sink, settings.audit_forward_batch)
+    return {"sent": result.sent, "failed": result.failed, "skipped": 0}
 
 
 @celery_app.task(name="plans.execute")

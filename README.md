@@ -88,7 +88,29 @@ uv run --project backend python scripts/enroll_endpoint.py --hostname LAB-CLIENT
 
 ## Telemetry retention
 
-`interface_samples` grows by roughly 700k rows a day at pilot scale. The worker purges samples older than `ADNMS_TELEMETRY_RETENTION_DAYS` (default 90) every night at 03:15 in bounded batches (`ADNMS_TELEMETRY_PURGE_BATCH`), so each transaction stays short and the job can stop cleanly between batches.
+`interface_samples` grows by roughly 700k rows a day at pilot scale. On PostgreSQL the table is range-partitioned by month, so retention drops whole months instead of scanning rows; SQLite keeps a plain table and falls back to batched deletes. The worker purges nightly at 03:15 and creates the next months on the first of each month.
+
+Partition creation and drops are DDL, so they run on an owner connection rather than the append-only runtime role:
+
+```dotenv
+ADNMS_MAINTENANCE_DATABASE_URL=postgresql+psycopg://ad_nms_migration:...@127.0.0.1:5432/ad_nms
+```
+
+Without it, retention still deletes expired rows but never touches partitions, and **Status** says so.
+
+## Audit forwarding
+
+Audit rows are immutable; forwarding state lives in `audit_deliveries`, one row per event. A worker task runs every five minutes and sends RFC 5424 messages that carry the event ID, action, outcome, actor, target, and correlation ID, so the receiver can deduplicate a re-delivery after a crash.
+
+```dotenv
+ADNMS_AUDIT_FORWARD_ENABLED=true
+ADNMS_AUDIT_SYSLOG_HOST=syslog.example.test
+ADNMS_AUDIT_SYSLOG_PORT=6514
+ADNMS_AUDIT_SYSLOG_PROTOCOL=tls
+ADNMS_AUDIT_SYSLOG_CA_BUNDLE=/etc/ssl/certs/syslog-ca.pem
+```
+
+Failures mark the delivery `failed` with an attempt count and error, and the next run retries. The backlog is reported by `GET /api/v1/status` and shown in the Status view, so a stalled receiver is visible instead of silent.
 
 ## Network telemetry module
 

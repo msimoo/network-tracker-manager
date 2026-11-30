@@ -15,6 +15,8 @@ from sqlalchemy import func
 from app.auth import require_access
 from app.config import get_settings
 from app.database import SessionLocal
+from app.audit_forward import backlog_count
+from app.network_retention import is_partitioned
 from app.models import (
     AuditEvent,
     ChangePlan,
@@ -63,13 +65,13 @@ ROADMAP: list[dict[str, str]] = [
     },
     {
         "title": "Monthly partitioning for interface_samples",
-        "status": "planned",
-        "detail": "Retention works today; partitioning would turn each purge into a partition drop.",
+        "status": "done",
+        "detail": "Monthly range partitions with a maintenance role; retention now drops whole months.",
     },
     {
         "title": "Audit forwarding to external syslog",
-        "status": "planned",
-        "detail": "The append-only table is in place; forwarding needs the collector endpoint and receiver-side deduplication.",
+        "status": "done",
+        "detail": "Per-event delivery rows, RFC 5424 messages with event IDs for receiver-side deduplication, and backlog visible in Status.",
     },
     {
         "title": "MFA enforced at the identity provider",
@@ -189,6 +191,44 @@ def _oidc_integration() -> IntegrationStatus:
     )
 
 
+def _audit_integration(backlog: int) -> IntegrationStatus:
+    if not settings.audit_forward_enabled:
+        return IntegrationStatus(
+            key="audit",
+            label="Audit forwarding",
+            mode="disabled",
+            ready=False,
+            detail=f"{backlog} event(s) not yet forwarded; forwarding disabled",
+        )
+    return IntegrationStatus(
+        key="audit",
+        label="Audit forwarding",
+        mode="live",
+        ready=True,
+        detail=(
+            f"{settings.audit_syslog_protocol.upper()} "
+            f"{settings.audit_syslog_host}:{settings.audit_syslog_port} · backlog {backlog}"
+        ),
+    )
+
+
+def _retention_integration(partitioned: bool) -> IntegrationStatus:
+    detail = f"{settings.telemetry_retention_days}-day window, purged nightly"
+    if partitioned:
+        detail += (
+            " · monthly partitions"
+            if settings.maintenance_database_url
+            else " · partitioned, maintenance role not configured"
+        )
+    return IntegrationStatus(
+        key="retention",
+        label="Telemetry retention",
+        mode="live",
+        ready=True,
+        detail=detail,
+    )
+
+
 @router.get("/status", response_model=SystemStatus)
 def get_status(_actor=Depends(require_access("read"))) -> SystemStatus:
     with SessionLocal() as session:
@@ -205,6 +245,8 @@ def get_status(_actor=Depends(require_access("read"))) -> SystemStatus:
         audit_events = session.query(func.count(AuditEvent.id)).scalar() or 0
         last_poll = session.query(func.max(NetworkDevice.last_polled_at)).scalar()
         last_seen = session.query(func.max(Endpoint.last_seen_at)).scalar()
+        partitioned = is_partitioned(session)
+        backlog = backlog_count(session)
 
     return SystemStatus(
         integrations=[
@@ -212,13 +254,8 @@ def get_status(_actor=Depends(require_access("read"))) -> SystemStatus:
             _snmp_integration(int(devices), last_poll),
             _winrm_integration(int(endpoints), last_seen),
             _oidc_integration(),
-            IntegrationStatus(
-                key="retention",
-                label="Telemetry retention",
-                mode="live",
-                ready=True,
-                detail=f"{settings.telemetry_retention_days}-day window, purged nightly",
-            ),
+            _audit_integration(int(backlog)),
+            _retention_integration(partitioned),
         ],
         counts=StatusCounts(
             devices=int(devices),

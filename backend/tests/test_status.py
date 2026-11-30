@@ -52,6 +52,8 @@ def test_reports_fixture_mode_and_disabled_collectors() -> None:
     assert status["winrm"]["mode"] == "disabled"
     assert status["oidc"]["mode"] == "disabled"
     assert status["retention"]["mode"] == "live"
+    assert status["audit"]["mode"] == "disabled"
+    assert "not yet forwarded" in status["audit"]["detail"]
 
 
 def test_counts_reflect_stored_rows() -> None:

@@ -68,6 +68,28 @@ class AdOperation(Base):
     )
 
 
+class AuditDelivery(Base):
+    """Delivery state for one audit event forwarded to external syslog.
+
+    Kept separate from the immutable audit row: the event is never rewritten,
+    only its delivery status changes. The receiver deduplicates on event_id.
+    """
+
+    __tablename__ = "audit_deliveries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("audit_events.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class NetworkDevice(Base):
     """A registered switch or router enrolled for read-only polling."""
 

@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "postgresql+psycopg://ad_nms_runtime:local-runtime-only@localhost:5432/ad_nms"
+    maintenance_database_url: str | None = None
     redis_url: str = "redis://localhost:6379/0"
     fixture_mode: bool = False
     celery_task_always_eager: bool = False
@@ -50,6 +51,12 @@ class Settings(BaseSettings):
     stale_timestamp_margin_days: int = Field(default=14, ge=0, le=60)
     plan_max_targets: int = Field(default=25, ge=1, le=100)
     plan_ttl_hours: int = Field(default=24, ge=1, le=168)
+    audit_forward_enabled: bool = False
+    audit_syslog_host: str | None = None
+    audit_syslog_port: int = Field(default=514, ge=1, le=65535)
+    audit_syslog_protocol: Literal["udp", "tcp", "tls"] = "udp"
+    audit_syslog_ca_bundle: str | None = None
+    audit_forward_batch: int = Field(default=100, ge=1, le=1000)
     telemetry_retention_days: int = Field(default=90, ge=7, le=730)
     telemetry_purge_batch: int = Field(default=5000, ge=100, le=50000)
     winrm_enabled: bool = False
@@ -102,6 +109,11 @@ class Settings(BaseSettings):
             self._require_snmp_auth_priv()
         if self.ad_ldap_host:
             self._require_ldap_settings()
+        if self.audit_forward_enabled:
+            if not self.audit_syslog_host:
+                raise ValueError("Audit forwarding is enabled but ADNMS_AUDIT_SYSLOG_HOST is not set")
+            if self.audit_syslog_protocol == "tls" and not self.audit_syslog_ca_bundle:
+                raise ValueError("TLS syslog requires ADNMS_AUDIT_SYSLOG_CA_BUNDLE")
         if self.winrm_enabled and not (self.winrm_user and self.winrm_password):
             raise ValueError(
                 "WinRM is enabled but ADNMS_WINRM_USER and ADNMS_WINRM_PASSWORD are not set"

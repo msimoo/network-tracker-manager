@@ -11,6 +11,9 @@ os.environ["ADNMS_SNMP_ENABLED"] = "false"
 os.environ["ADNMS_WINRM_ENABLED"] = "false"
 os.environ["ADNMS_AD_BULK_DISABLE_ENABLED"] = "false"
 os.environ.pop("ADNMS_AD_LDAP_HOST", None)
+# Never let the test suite reach the developer's real database through the
+# owner-role connection.
+os.environ.pop("ADNMS_MAINTENANCE_DATABASE_URL", None)
 
 
 @pytest.fixture(autouse=True)
