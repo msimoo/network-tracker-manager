@@ -293,6 +293,28 @@ class FixtureDirectory:
             self._records[record.id] = replace(current, enabled=True)
             return True
 
+    def move(self, record: DirectoryRecord, destination_dn: str) -> DirectoryRecord:
+        self._require_user(record)
+        with self._lock:
+            destination = next(
+                (
+                    item
+                    for item in self._records.values()
+                    if item.object_type == "ou" and item.distinguished_name == destination_dn
+                ),
+                None,
+            )
+            if destination is None:
+                raise TargetNotFound("Destination OU not found")
+            current = self._records[record.id]
+            moved = replace(
+                current,
+                parent_id=destination.id,
+                distinguished_name=f"CN={current.name},{destination.distinguished_name}",
+            )
+            self._records[record.id] = moved
+            return moved
+
     @staticmethod
     def _require_user(record: DirectoryRecord) -> None:
         if record.object_type != "user":
@@ -326,10 +348,18 @@ class DisabledDirectory:
     def enable(self, record: DirectoryRecord) -> bool:
         raise DirectoryUnavailable("Active Directory integration is not configured")
 
+    def move(self, record: DirectoryRecord, destination_dn: str) -> DirectoryRecord:
+        raise DirectoryUnavailable("Active Directory integration is not configured")
+
 
 @lru_cache
 def get_directory() -> Directory:
-    if get_settings().fixture_mode:
+    settings = get_settings()
+    if settings.ad_ldap_host:
+        from app.ad_ldap import LdapDirectory
+
+        return LdapDirectory(settings)
+    if settings.fixture_mode:
         return FixtureDirectory()
     return DisabledDirectory()
 

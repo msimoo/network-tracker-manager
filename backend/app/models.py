@@ -134,6 +134,57 @@ class InterfaceSample(Base):
     quality: Mapped[str] = mapped_column(String(24))
 
 
+class Endpoint(Base):
+    """A registered Windows workstation or server."""
+
+    __tablename__ = "endpoints"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    hostname: Mapped[str] = mapped_column(String(255), index=True)
+    site: Mapped[str] = mapped_column(String(64), index=True)
+    os_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    os_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="enrolled")
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class InventorySnapshot(Base):
+    """One inventory collection attempt, kept even when it fails."""
+
+    __tablename__ = "inventory_snapshots"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    endpoint_id: Mapped[str] = mapped_column(
+        ForeignKey("endpoints.id", ondelete="CASCADE"), index=True
+    )
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    source_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(32))
+    detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    os_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    os_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    item_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class SoftwareItem(Base):
+    """One installed application from a snapshot, with its registry view."""
+
+    __tablename__ = "inventory_software"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("inventory_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(255))
+    version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    publisher: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    registry_view: Mapped[str] = mapped_column(String(8), default="64")
+
+
 class ChangePlan(Base):
     """A reviewed batch of scoped directory changes.
 

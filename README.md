@@ -27,7 +27,7 @@ Point `ADNMS_DATABASE_URL` and `ADNMS_MIGRATION_DATABASE_URL` at `127.0.0.1:5432
 
 Fixture jobs are available only while `ADNMS_FIXTURE_MODE=true`. WinRM remains disabled until its lab gate passes.
 
-Local fixture mode exposes `POST /api/v1/auth/dev-session` for browser testing. Keep fixture mode disabled outside a developer workstation. Production login requires all OIDC settings shown in `.env.example`, a random state secret of at least 32 characters, and organization group-to-role and group-to-scope mappings.
+Local fixture mode exposes `POST /api/v1/auth/dev-session` for browser testing. Keep fixture mode disabled outside a developer workstation. Production login requires all OIDC settings shown in `.env.example`, a random state secret of at least 32 characters, and organization group-to-role and group-to-scope mappings. Authorization uses PKCE (S256) with a nonce; set `ADNMS_OIDC_REQUIRE_MFA=true` to refuse any session whose `amr`/`acr` claims do not assert a second factor.
 
 The Vite development server proxies `/api` to `http://127.0.0.1:8010`. Open `http://127.0.0.1:5173`, choose **Local fixture sign-in**, and browse the fixture directory or run the protected fixture job from the dashboard.
 
@@ -63,6 +63,32 @@ Disabling is a two-person operation behind `ADNMS_AD_BULK_DISABLE_ENABLED`:
 | `GET /api/v1/plans/{id}`, `GET /api/v1/jobs/{id}` | Plan state plus per-target outcomes |
 
 Execution claims the plan with a conditional update, then re-reads and re-classifies every target before writing. A target that logged on, was disabled, moved out of scope, or became protected between review and execution is recorded as `skipped` with a detail code rather than acted on. Final states are `succeeded`, `failed`, or `needs_review` for mixed results, and every write is audited under the approving operator with the plan ID as correlation ID. `POST /api/v1/ad/users/{id}/enable` is the scoped recovery path.
+
+### LDAPS adapter
+
+Setting `ADNMS_AD_LDAP_HOST` replaces the fixture with a real domain controller (`backend/app/ad_ldap.py`). TLS is mandatory: the server is built with an explicit CA bundle and the platform's hostname checks, so an untrusted issuer or mismatched name fails the connection instead of degrading. A half-configured directory refuses to start — missing bind credentials, CA bundle, or scope map is a startup error, and plain port 389 without StartTLS is rejected.
+
+Object identity is the immutable `objectGUID`; DNs are reported alongside it so a rename or move never changes the ID the UI holds. Searches are paged (200 per page) and scoped to the configured OUs. `lastLogonTimestamp` and `userAccountControl` are decoded locally, so the review, disable, unlock, move, and password paths behave exactly as they do against the fixture. `POST /api/v1/ad/users/{id}/move` takes the expected current DN as a concurrency token and validates that the destination is an OU inside the caller's scope.
+
+## Endpoint inventory
+
+Reads come from stored snapshots, so an offline workstation still shows its last known software list with the age of that observation.
+
+| Route | Notes |
+|---|---|
+| `GET /api/v1/endpoints` | Endpoints in the caller's `site:` scopes with the latest snapshot age and item count |
+| `GET /api/v1/endpoints/{id}/inventory` | Latest successful snapshot and its software items |
+| `POST /api/v1/endpoints/{id}/inventory-jobs` | Requires `endpoint.change`; queues one collection and returns an operation ID |
+
+Collection runs a fixed, read-only PowerShell payload that reads both uninstall registry views plus the OS caption and emits one JSON document. Nothing from the request is interpolated into the script. Duplicate entries across the 32-bit and 64-bit views are collapsed, preferring the 64-bit registration. Failed attempts are stored as snapshots too, so staleness is visible rather than silent. `ADNMS_WINRM_ENABLED` must be set with credentials, otherwise the job route answers 503.
+
+```bash
+uv run --project backend python scripts/enroll_endpoint.py --hostname LAB-CLIENT-01 --site lab-a
+```
+
+## Telemetry retention
+
+`interface_samples` grows by roughly 700k rows a day at pilot scale. The worker purges samples older than `ADNMS_TELEMETRY_RETENTION_DAYS` (default 90) every night at 03:15 in bounded batches (`ADNMS_TELEMETRY_PURGE_BATCH`), so each transaction stays short and the job can stop cleanly between batches.
 
 ## Network telemetry module
 

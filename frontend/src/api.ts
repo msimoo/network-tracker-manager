@@ -77,6 +77,38 @@ export type Plan = {
   expires_at: string | null;
 };
 
+export type EndpointSummary = {
+  id: string;
+  hostname: string;
+  site: string;
+  os_name: string | null;
+  os_version: string | null;
+  status: string;
+  last_error: string | null;
+  last_seen_at: string | null;
+  snapshot_at: string | null;
+  snapshot_status: string | null;
+  item_count: number;
+};
+
+export type InventoryItem = {
+  name: string;
+  version: string | null;
+  publisher: string | null;
+  registry_view: string;
+};
+
+export type Inventory = {
+  endpoint_id: string;
+  collected_at: string;
+  status: string;
+  detail: string | null;
+  os_name: string | null;
+  os_version: string | null;
+  item_count: number;
+  items: InventoryItem[];
+};
+
 export type AuditEvent = {
   id: string;
   actor_subject: string;
@@ -187,7 +219,7 @@ export const api = {
   me: () => request<CurrentUser>("/api/v1/auth/me"),
 
   signInLocally: (
-    role: "helpdesk" | "platform_admin",
+    role: "helpdesk" | "platform_admin" | "endpoint_operator",
     identity?: { subject: string; display_name: string },
   ) =>
     request<{ csrf_token: string }>("/api/v1/auth/dev-session", {
@@ -198,7 +230,9 @@ export const api = {
         scopes:
           role === "platform_admin"
             ? ["fixture:local", "ou:pilot", "site:lab-a", "site:lab-b"]
-            : ["ou:pilot"],
+            : role === "endpoint_operator"
+              ? ["site:lab-a", "site:lab-b"]
+              : ["ou:pilot"],
       }),
     }),
 
@@ -274,6 +308,18 @@ export const api = {
 
   submitPlan: (planId: string) =>
     request<Plan>(`/api/v1/plans/${encodeURIComponent(planId)}/submit`, { method: "POST" }),
+
+  endpoints: () =>
+    request<{ collector_ready: boolean; items: EndpointSummary[] }>("/api/v1/endpoints"),
+
+  inventory: (endpointId: string) =>
+    request<Inventory>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/inventory`),
+
+  collectInventory: (endpointId: string) =>
+    request<{ operation_id: string; endpoint_id: string; status: string }>(
+      `/api/v1/endpoints/${encodeURIComponent(endpointId)}/inventory-jobs`,
+      { method: "POST" },
+    ),
 
   approvePlan: (planId: string, digest: string) =>
     request<Plan>(`/api/v1/plans/${encodeURIComponent(planId)}/approve`, {

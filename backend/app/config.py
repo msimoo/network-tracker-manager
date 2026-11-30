@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -30,15 +30,33 @@ class Settings(BaseSettings):
     oidc_client_secret: SecretStr | None = None
     oidc_redirect_uri: str | None = None
     oidc_role_claim: str = "groups"
+    oidc_require_mfa: bool = False
+    oidc_use_pkce: bool = True
     oidc_role_map: dict[str, str] = Field(default_factory=dict)
     oidc_scope_map: dict[str, list[str]] = Field(default_factory=dict)
     ad_write_enabled: bool = False
+    ad_ldap_host: str | None = None
+    ad_ldap_port: int = Field(default=636, ge=1, le=65535)
+    ad_ldap_start_tls: bool = False
+    ad_ldap_ca_bundle: str | None = None
+    ad_ldap_bind_dn: str | None = None
+    ad_ldap_bind_password: SecretStr | None = None
+    ad_ldap_root_dn: str | None = None
+    ad_ldap_scope_map: dict[str, str] = Field(default_factory=dict)
+    ad_ldap_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
     ad_bulk_disable_enabled: bool = False
     ad_protected_accounts: Annotated[list[str], NoDecode] = Field(default_factory=list)
     stale_default_days: int = Field(default=90, ge=30, le=730)
     stale_timestamp_margin_days: int = Field(default=14, ge=0, le=60)
     plan_max_targets: int = Field(default=25, ge=1, le=100)
     plan_ttl_hours: int = Field(default=24, ge=1, le=168)
+    telemetry_retention_days: int = Field(default=90, ge=7, le=730)
+    telemetry_purge_batch: int = Field(default=5000, ge=100, le=50000)
+    winrm_enabled: bool = False
+    winrm_user: str | None = None
+    winrm_password: SecretStr | None = None
+    winrm_transport: Literal["ntlm", "kerberos", "credssp"] = "ntlm"
+    winrm_operation_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     snmp_enabled: bool = False
     snmp_username: str | None = None
     snmp_auth_protocol: str = "sha"
@@ -82,7 +100,34 @@ class Settings(BaseSettings):
             raise ValueError("OIDC metadata URL, client ID, client secret, and redirect URI are required together")
         if self.snmp_enabled:
             self._require_snmp_auth_priv()
+        if self.ad_ldap_host:
+            self._require_ldap_settings()
+        if self.winrm_enabled and not (self.winrm_user and self.winrm_password):
+            raise ValueError(
+                "WinRM is enabled but ADNMS_WINRM_USER and ADNMS_WINRM_PASSWORD are not set"
+            )
         return self
+
+    def _require_ldap_settings(self) -> None:
+        """Refuse a half-configured directory: TLS settings are not optional."""
+        missing = [
+            name
+            for name, value in (
+                ("ADNMS_AD_LDAP_BIND_DN", self.ad_ldap_bind_dn),
+                ("ADNMS_AD_LDAP_BIND_PASSWORD", self.ad_ldap_bind_password),
+                ("ADNMS_AD_LDAP_ROOT_DN", self.ad_ldap_root_dn),
+                ("ADNMS_AD_LDAP_CA_BUNDLE", self.ad_ldap_ca_bundle),
+            )
+            if not value
+        ]
+        if missing:
+            raise ValueError(f"LDAPS is enabled but missing: {', '.join(missing)}")
+        if not self.ad_ldap_scope_map:
+            raise ValueError("ADNMS_AD_LDAP_SCOPE_MAP must map at least one scope to an OU DN")
+        if not Path(self.ad_ldap_ca_bundle).is_file():
+            raise ValueError("ADNMS_AD_LDAP_CA_BUNDLE must point at a readable CA bundle")
+        if not self.ad_ldap_start_tls and self.ad_ldap_port != 636:
+            raise ValueError("LDAPS without StartTLS must use port 636")
 
     def _require_snmp_auth_priv(self) -> None:
         """Refuse to start with a partially configured collector.

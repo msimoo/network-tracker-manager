@@ -1,12 +1,14 @@
 from uuid import uuid4
 
 from celery import Celery
+from celery.schedules import crontab
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import FixtureResult, NetworkDevice
 from app.network_collect import poll_device_now
+from app.network_retention import purge_samples
 from app.snmp_client import SnmpError
 
 settings = get_settings()
@@ -21,7 +23,11 @@ celery_app.conf.update(
         "poll-network-devices": {
             "task": "network.poll_all",
             "schedule": 60.0,
-        }
+        },
+        "purge-network-samples": {
+            "task": "network.purge_samples",
+            "schedule": crontab(hour=3, minute=15),
+        },
     },
 )
 
@@ -42,6 +48,25 @@ def record_fixture_result(payload: str, result_id: str | None = None) -> str:
 def poll_network_device(device_id: str) -> int:
     """Poll one enrolled device. Failures are recorded on the device row."""
     return poll_device_now(device_id)
+
+
+@celery_app.task(name="endpoints.collect_inventory")
+def collect_endpoint_inventory(endpoint_id: str, operation_id: str | None = None) -> int:
+    """Collect one endpoint inventory. Failures are stored on the endpoint."""
+    from app.endpoint_inventory import collect_endpoint
+
+    return collect_endpoint(endpoint_id)
+
+
+@celery_app.task(name="network.purge_samples")
+def purge_network_samples() -> int:
+    """Drop samples older than the retention window, in bounded batches."""
+    with SessionLocal() as session:
+        return purge_samples(
+            session,
+            settings.telemetry_retention_days,
+            settings.telemetry_purge_batch,
+        )
 
 
 @celery_app.task(name="plans.execute")

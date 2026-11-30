@@ -3,17 +3,19 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, type CurrentUser } from "./api";
 import { ActivityView } from "./views/ActivityView";
 import { DirectoryView } from "./views/DirectoryView";
+import { EndpointsView } from "./views/EndpointsView";
 import { NetworkView } from "./views/NetworkView";
 import { Overview } from "./views/Overview";
 import { ReviewView } from "./views/ReviewView";
 
-type View = "overview" | "directory" | "review" | "telemetry" | "activity";
+type View = "overview" | "directory" | "review" | "telemetry" | "endpoints" | "activity";
 
 const NAV: { id: View; label: string; permission: string | null }[] = [
   { id: "overview", label: "Overview", permission: null },
   { id: "directory", label: "Directory", permission: "ad.read" },
   { id: "review", label: "Review", permission: "ad.read" },
   { id: "telemetry", label: "Telemetry", permission: "network.read" },
+  { id: "endpoints", label: "Endpoints", permission: "endpoint.read" },
   { id: "activity", label: "Activity", permission: "audit.read" },
 ];
 
@@ -47,6 +49,15 @@ function NavIcon({ view }: { view: View }) {
         <path d="M3 11h4" />
         <rect x="8" y="3.5" width="5" height="3" rx="1" />
         <rect x="8" y="9.5" width="5" height="3" rx="1" />
+      </svg>
+    );
+  }
+  if (view === "endpoints") {
+    return (
+      <svg {...common}>
+        <rect x="1.5" y="2.5" width="13" height="8" rx="1" />
+        <path d="M8 10.5v3" />
+        <path d="M5 13.5h6" />
       </svg>
     );
   }
@@ -97,7 +108,7 @@ export function App() {
   }, [loadSession]);
 
   async function signIn(
-    role: "helpdesk" | "platform_admin",
+    role: "helpdesk" | "platform_admin" | "endpoint_operator",
     identity?: { subject: string; display_name: string },
   ) {
     setMessage("");
@@ -172,6 +183,18 @@ export function App() {
                       }
                     >
                       Approver sign-in
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() =>
+                        void signIn("endpoint_operator", {
+                          subject: "fixture-endpoint",
+                          display_name: "E. Operator",
+                        })
+                      }
+                    >
+                      Endpoint operator sign-in
                     </button>
                   </>
                 )}
@@ -250,6 +273,7 @@ export function App() {
           <ReviewView canApprove={can("ad.user.disable.approve")} subject={user.subject} />
         )}
         {active === "telemetry" && <NetworkView canPoll={can("network.poll")} />}
+        {active === "endpoints" && <EndpointsView canCollect={can("endpoint.change")} />}
         {active === "activity" && <ActivityView />}
         {message && (
           <p role="status" className="status">

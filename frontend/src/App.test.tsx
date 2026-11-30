@@ -30,8 +30,17 @@ const ADMIN = {
     "audit.read",
     "ad.user.disable",
     "ad.user.disable.approve",
+    "endpoint.read",
     "fixture.run",
   ],
+};
+
+const ENDPOINT_OPERATOR = {
+  ...ADMIN,
+  role: "endpoint_operator",
+  subject: "fixture-endpoint",
+  display_name: "E. Operator",
+  permissions: ["read", "endpoint.read", "endpoint.change"],
 };
 
 const APPROVER = {
@@ -166,6 +175,34 @@ const EVENTS = [
   },
 ];
 
+const ENDPOINT = {
+  id: "ep-1",
+  hostname: "LAB-CLIENT-01",
+  site: "lab-a",
+  os_name: "Windows 11 Pro",
+  os_version: "10.0.22631",
+  status: "ok",
+  last_error: null,
+  last_seen_at: "2026-11-30T00:10:00Z",
+  snapshot_at: "2026-11-30T00:10:00Z",
+  snapshot_status: "succeeded",
+  item_count: 2,
+};
+
+const INVENTORY = {
+  endpoint_id: "ep-1",
+  collected_at: "2026-11-30T00:10:00Z",
+  status: "succeeded",
+  detail: null,
+  os_name: "Windows 11 Pro",
+  os_version: "10.0.22631",
+  item_count: 2,
+  items: [
+    { name: "7-Zip", version: "23.01", publisher: "Igor Pavlov", registry_view: "64" },
+    { name: "Microsoft Edge", version: "120.0", publisher: "Microsoft", registry_view: "64" },
+  ],
+};
+
 const CANDIDATES = {
   cutoff_days: 90,
   margin_days: 14,
@@ -243,7 +280,11 @@ type SessionUser = {
   permissions: string[];
 };
 
-function makeApi(options: { user: SessionUser; locked?: boolean }): Handler {
+function makeApi(options: {
+  user: SessionUser;
+  locked?: boolean;
+  inventoryMissing?: boolean;
+}): Handler {
   const state = { locked: options.locked ?? true };
 
   return (url, init) => {
@@ -292,6 +333,17 @@ function makeApi(options: { user: SessionUser; locked?: boolean }): Handler {
     if (url.endsWith("/network/devices")) return jsonResponse({ items: [DEVICE] });
     if (url.includes("/audit/events")) return jsonResponse({ items: EVENTS });
     if (url.includes("/ad/stale-candidates")) return jsonResponse(CANDIDATES);
+    if (url.includes("/inventory-jobs") && method === "POST") {
+      return jsonResponse({ operation_id: "op-1", endpoint_id: "ep-1", status: "queued" }, 202);
+    }
+    if (url.includes("/inventory")) {
+      return options.inventoryMissing
+        ? jsonResponse({ detail: "No inventory snapshot yet" }, 404)
+        : jsonResponse(INVENTORY);
+    }
+    if (url.endsWith("/api/v1/endpoints")) {
+      return jsonResponse({ collector_ready: true, items: [ENDPOINT] });
+    }
     if (url.includes("/plans") && method === "POST" && url.endsWith("/plans")) {
       return jsonResponse({ ...PLAN, state: "draft", requested_by: options.user.subject }, 201);
     }
@@ -503,6 +555,41 @@ describe("App", () => {
     expect(await screen.findByText("Plan succeeded.")).toBeInTheDocument();
     const approveCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/approve"));
     expect(JSON.parse(String(approveCall?.[1]?.body)).digest).toBe(PLAN.digest);
+  });
+
+  it("lists endpoints and shows their stored software", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Endpoints" }));
+
+    expect(await screen.findByRole("button", { name: "LAB-CLIENT-01" })).toBeInTheDocument();
+    expect(await screen.findByText("7-Zip")).toBeInTheDocument();
+    expect(screen.getByText("Microsoft Edge")).toBeInTheDocument();
+    expect(screen.getByText("2 apps")).toBeInTheDocument();
+  });
+
+  it("explains when an endpoint has no snapshot yet", async () => {
+    stubFetch(makeApi({ user: ADMIN, inventoryMissing: true }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Endpoints" }));
+
+    expect(await screen.findByText(/No inventory snapshot yet/)).toBeInTheDocument();
+  });
+
+  it("queues a collection from the endpoint view", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ENDPOINT_OPERATOR }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Endpoints" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Collect now" }));
+
+    expect(
+      await screen.findByText(/Collection queued/),
+    ).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([url]) => String(url).includes("/inventory-jobs"));
+    expect(call?.[1]?.method).toBe("POST");
   });
 
   it("lists audit activity newest first", async () => {

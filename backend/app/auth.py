@@ -1,3 +1,4 @@
+from base64 import urlsafe_b64encode
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from hmac import compare_digest
@@ -30,6 +31,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "network.read",
         "network.poll",
         "ad.user.enable",
+        "ad.user.move",
         "ad.user.disable",
         "ad.user.disable.approve",
         "audit.read",
@@ -137,12 +139,37 @@ def require_access(permission: str, required_scope: str | None = None):
     return authorize
 
 
+def pkce_challenge(verifier: str) -> str:
+    """S256 challenge for a PKCE verifier, per RFC 7636."""
+    digest = sha256(verifier.encode("ascii")).digest()
+    return urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def claims_have_mfa(claims: dict[str, object]) -> bool:
+    """Accept the standard amr methods or an acr that names MFA explicitly."""
+    raw_amr = claims.get("amr") or []
+    if isinstance(raw_amr, str):
+        raw_amr = [raw_amr]
+    methods = {str(method).lower() for method in raw_amr} if isinstance(raw_amr, list) else set()
+    if methods & {"mfa", "otp", "hwk", "swk", "fpt", "face", "iris"}:
+        return True
+    acr = str(claims.get("acr") or "").lower()
+    return acr == "mfa" or acr.endswith(":mfa")
+
+
 @router.get("/login")
 async def login(request: Request):
     oidc_client = oauth.create_client("oidc")
     if oidc_client is None or not settings.oidc_redirect_uri:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="OIDC is not configured")
-    return await oidc_client.authorize_redirect(request, settings.oidc_redirect_uri)
+
+    options: dict[str, str] = {"nonce": token_urlsafe(24)}
+    if settings.oidc_use_pkce:
+        verifier = token_urlsafe(48)
+        request.session["oidc_code_verifier"] = verifier
+        options["code_challenge"] = pkce_challenge(verifier)
+        options["code_challenge_method"] = "S256"
+    return await oidc_client.authorize_redirect(request, settings.oidc_redirect_uri, **options)
 
 
 @router.get("/callback")
@@ -150,8 +177,12 @@ async def callback(request: Request):
     oidc_client = oauth.create_client("oidc")
     if oidc_client is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="OIDC is not configured")
+    verifier = request.session.pop("oidc_code_verifier", None)
     try:
-        token = await oidc_client.authorize_access_token(request)
+        if verifier:
+            token = await oidc_client.authorize_access_token(request, code_verifier=verifier)
+        else:
+            token = await oidc_client.authorize_access_token(request)
     except OAuthError as error:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -160,6 +191,11 @@ async def callback(request: Request):
     claims = token.get("userinfo")
     if not claims or not claims.get("sub"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="OIDC identity is incomplete")
+    if settings.oidc_require_mfa and not claims_have_mfa(claims):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Multi-factor authentication is required",
+        )
     raw_groups = claims.get(settings.oidc_role_claim, [])
     if isinstance(raw_groups, str):
         groups = [raw_groups]

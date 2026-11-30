@@ -66,6 +66,22 @@ class ResetPasswordRequest(HelpdeskOperationRequest):
         return value
 
 
+class MoveRequest(BaseModel):
+    destination_id: str = Field(min_length=1, max_length=64)
+    expected_dn: str = Field(min_length=1, max_length=512)
+    request_key: str = Field(min_length=8, max_length=64)
+
+
+class MoveResult(BaseModel):
+    operation_id: str
+    target_id: str
+    action: Literal["move"] = "move"
+    outcome: HelpdeskOutcome
+    detail_code: str | None
+    new_distinguished_name: str
+    deduplicated: bool
+
+
 class HelpdeskOperationResult(BaseModel):
     operation_id: str
     target_id: str
@@ -379,6 +395,157 @@ def reset_user_password(
         )
     finally:
         del password
+
+
+@router.post("/users/{target_id}/move", response_model=MoveResult)
+def move_user(
+    target_id: str,
+    payload: MoveRequest,
+    actor: AuthSession = Depends(require_access("ad.user.move")),
+) -> MoveResult:
+    if not settings.fixture_mode and not settings.ad_write_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Active Directory writes are disabled",
+        )
+
+    directory = get_directory()
+    record = _load_target(target_id)
+    if record.object_type != "user":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Directory object is not a user account",
+        )
+    if record.scope is None or record.scope not in actor.scopes:
+        _record_rejection(actor, "move", record, str(uuid4()))
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Target is outside assigned scope",
+        )
+    if existing := _existing_operation(payload.request_key):
+        if (
+            existing.actor_subject != actor.subject
+            or existing.action != "move"
+            or existing.target_id != target_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Request key already used for a different operation",
+            )
+        current = directory.get(target_id)
+        return MoveResult(
+            operation_id=existing.id,
+            target_id=target_id,
+            outcome=existing.outcome,
+            detail_code=existing.detail_code,
+            new_distinguished_name=current.distinguished_name,
+            deduplicated=True,
+        )
+
+    if record.distinguished_name != payload.expected_dn:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Target changed since review",
+        )
+
+    try:
+        destination = directory.get(payload.destination_id)
+    except TargetNotFound as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Destination OU not found"
+        ) from error
+    if destination.object_type != "ou":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Destination is not an organizational unit",
+        )
+    if destination.scope is None or destination.scope not in actor.scopes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Destination is outside assigned scope",
+        )
+    if destination.id == record.parent_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Target is already in that OU",
+        )
+
+    operation = AdOperation(
+        id=str(uuid4()),
+        request_key=payload.request_key,
+        actor_subject=actor.subject,
+        action="move",
+        target_id=record.id,
+        target_dn=record.distinguished_name,
+        outcome="intent_recorded",
+    )
+    append_audit_event(
+        actor=actor,
+        action="move",
+        target_type="ad_user",
+        target_id=record.id,
+        outcome="intent_recorded",
+        correlation_id=operation.id,
+        details={"destination": destination.distinguished_name},
+    )
+    with SessionLocal() as database:
+        database.add(operation)
+        try:
+            database.commit()
+        except IntegrityError:
+            database.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Request key already used for a different operation",
+            ) from None
+
+    try:
+        moved = directory.move(record, destination.distinguished_name)
+    except TargetNotFound as error:
+        _finish_operation(operation.id, "rejected", "destination_not_found")
+        append_audit_event(
+            actor=actor,
+            action="move",
+            target_type="ad_user",
+            target_id=record.id,
+            outcome="rejected",
+            correlation_id=operation.id,
+            details={"reason": "destination_not_found"},
+        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except DirectoryError as error:
+        _finish_operation(operation.id, "failed", "directory_error")
+        append_audit_event(
+            actor=actor,
+            action="move",
+            target_type="ad_user",
+            target_id=record.id,
+            outcome="failed",
+            correlation_id=operation.id,
+            details={"reason": "directory_error"},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Directory operation failed"
+        ) from error
+
+    _finish_operation(operation.id, "succeeded", None)
+    append_audit_event(
+        actor=actor,
+        action="move",
+        target_type="ad_user",
+        target_id=record.id,
+        outcome="succeeded",
+        correlation_id=operation.id,
+        details={"destination": destination.distinguished_name},
+    )
+    return MoveResult(
+        operation_id=operation.id,
+        target_id=record.id,
+        outcome="succeeded",
+        detail_code=None,
+        new_distinguished_name=moved.distinguished_name,
+        deduplicated=False,
+    )
 
 
 @router.post("/users/{target_id}/enable", response_model=HelpdeskOperationResult)

@@ -17,6 +17,7 @@ from app.auth import require_access, router as auth_router
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AuthSession
+from app.endpoints import router as endpoints_router
 from app.network import router as network_router
 from app.plans import router as plans_router
 from app.stale import router as stale_router
@@ -37,6 +38,7 @@ app.include_router(network_router)
 app.include_router(audit_router)
 app.include_router(stale_router)
 app.include_router(plans_router)
+app.include_router(endpoints_router)
 
 
 class FixtureJobRequest(BaseModel):
