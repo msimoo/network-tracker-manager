@@ -13,6 +13,8 @@ export type DirectoryObject = {
   name: string;
   distinguished_name: string;
   account_locked: boolean | null;
+  enabled?: boolean | null;
+  last_logon_at?: string | null;
 };
 
 export type DirectoryPage = {
@@ -107,6 +109,34 @@ export type Inventory = {
   os_version: string | null;
   item_count: number;
   items: InventoryItem[];
+};
+
+export type IntegrationStatus = {
+  key: string;
+  label: string;
+  mode: "live" | "fixture" | "disabled";
+  ready: boolean;
+  detail: string;
+};
+
+export type RoadmapItem = {
+  title: string;
+  status: "done" | "ready" | "blocked" | "planned";
+  detail: string;
+};
+
+export type SystemStatus = {
+  integrations: IntegrationStatus[];
+  counts: {
+    devices: number;
+    interfaces: number;
+    samples: number;
+    endpoints: number;
+    pending_plans: number;
+    audit_events: number;
+  };
+  roadmap: RoadmapItem[];
+  generated_at: string;
 };
 
 export type AuditEvent = {
@@ -256,6 +286,29 @@ export const api = {
       body: JSON.stringify({ request_key: newRequestKey(), new_password: newPassword }),
     }),
 
+  enableUser: (targetId: string) =>
+    request<OperationResult>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/enable`, {
+      method: "POST",
+      body: JSON.stringify({ request_key: newRequestKey() }),
+    }),
+
+  moveUser: (targetId: string, destinationId: string, expectedDn: string) =>
+    request<{
+      operation_id: string;
+      target_id: string;
+      outcome: string;
+      detail_code: string | null;
+      new_distinguished_name: string;
+      deduplicated: boolean;
+    }>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/move`, {
+      method: "POST",
+      body: JSON.stringify({
+        destination_id: destinationId,
+        expected_dn: expectedDn,
+        request_key: newRequestKey(),
+      }),
+    }),
+
   unlock: (targetId: string) =>
     request<OperationResult>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/unlock`, {
       method: "POST",
@@ -308,6 +361,8 @@ export const api = {
 
   submitPlan: (planId: string) =>
     request<Plan>(`/api/v1/plans/${encodeURIComponent(planId)}/submit`, { method: "POST" }),
+
+  status: () => request<SystemStatus>("/api/v1/status"),
 
   endpoints: () =>
     request<{ collector_ready: boolean; items: EndpointSummary[] }>("/api/v1/endpoints"),

@@ -6,9 +6,17 @@ import { DirectoryView } from "./views/DirectoryView";
 import { EndpointsView } from "./views/EndpointsView";
 import { NetworkView } from "./views/NetworkView";
 import { Overview } from "./views/Overview";
+import { StatusView } from "./views/StatusView";
 import { ReviewView } from "./views/ReviewView";
 
-type View = "overview" | "directory" | "review" | "telemetry" | "endpoints" | "activity";
+type View =
+  | "overview"
+  | "directory"
+  | "review"
+  | "telemetry"
+  | "endpoints"
+  | "activity"
+  | "status";
 
 const NAV: { id: View; label: string; permission: string | null }[] = [
   { id: "overview", label: "Overview", permission: null },
@@ -17,6 +25,7 @@ const NAV: { id: View; label: string; permission: string | null }[] = [
   { id: "telemetry", label: "Telemetry", permission: "network.read" },
   { id: "endpoints", label: "Endpoints", permission: "endpoint.read" },
   { id: "activity", label: "Activity", permission: "audit.read" },
+  { id: "status", label: "Status", permission: null },
 ];
 
 function NavIcon({ view }: { view: View }) {
@@ -49,6 +58,14 @@ function NavIcon({ view }: { view: View }) {
         <path d="M3 11h4" />
         <rect x="8" y="3.5" width="5" height="3" rx="1" />
         <rect x="8" y="9.5" width="5" height="3" rx="1" />
+      </svg>
+    );
+  }
+  if (view === "status") {
+    return (
+      <svg {...common}>
+        <circle cx="8" cy="8" r="5.5" />
+        <path d="M8 5.5v3l2 1.2" />
       </svg>
     );
   }
@@ -268,13 +285,14 @@ export function App() {
 
       <main className="content">
         {active === "overview" && <Overview onNavigate={setView} />}
-        {active === "directory" && <DirectoryView />}
+        {active === "directory" && <DirectoryView permissions={user.permissions} />}
         {active === "review" && (
           <ReviewView canApprove={can("ad.user.disable.approve")} subject={user.subject} />
         )}
         {active === "telemetry" && <NetworkView canPoll={can("network.poll")} />}
         {active === "endpoints" && <EndpointsView canCollect={can("endpoint.change")} />}
         {active === "activity" && <ActivityView />}
+        {active === "status" && <StatusView permissions={user.permissions} />}
         {message && (
           <p role="status" className="status">
             {message}

@@ -28,6 +28,10 @@ const ADMIN = {
     "network.read",
     "network.poll",
     "audit.read",
+    "ad.user.unlock",
+    "ad.user.reset",
+    "ad.user.enable",
+    "ad.user.move",
     "ad.user.disable",
     "ad.user.disable.approve",
     "endpoint.read",
@@ -84,8 +88,21 @@ function alice(locked: boolean) {
     name: "Alice Helpdesk Test",
     distinguished_name: "CN=Alice Helpdesk Test,OU=Pilot Users,OU=AD-NMS Lab,DC=example,DC=test",
     account_locked: locked,
+    enabled: true,
+    last_logon_at: "2026-07-22T00:00:00Z",
   };
 }
+
+const CAROL_DISABLED = {
+  id: "00000000-0000-0000-0000-000000000206",
+  parent_id: PILOT_USERS_OU,
+  object_type: "user",
+  name: "Carol Disabled",
+  distinguished_name: "CN=Carol Disabled,OU=Pilot Users,OU=AD-NMS Lab,DC=example,DC=test",
+  account_locked: false,
+  enabled: false,
+  last_logon_at: "2026-03-01T00:00:00Z",
+};
 
 const BOB = {
   id: "00000000-0000-0000-0000-000000000202",
@@ -203,6 +220,23 @@ const INVENTORY = {
   ],
 };
 
+const STATUS = {
+  integrations: [
+    { key: "ad", label: "Active Directory", mode: "fixture", ready: true, detail: "In-memory fixture tree; no domain controller is contacted" },
+    { key: "snmp", label: "SNMP telemetry", mode: "disabled", ready: false, detail: "1 device(s) enrolled, collection disabled" },
+    { key: "winrm", label: "Endpoint inventory", mode: "disabled", ready: false, detail: "1 endpoint(s) enrolled, collection disabled" },
+    { key: "oidc", label: "Sign-in", mode: "disabled", ready: false, detail: "Fixture sessions only; no identity provider configured" },
+    { key: "retention", label: "Telemetry retention", mode: "live", ready: true, detail: "90-day window, purged nightly" },
+  ],
+  counts: { devices: 1, interfaces: 3, samples: 34, endpoints: 1, pending_plans: 1, audit_events: 2 },
+  roadmap: [
+    { title: "Reviewed bulk disable", status: "done", detail: "Frozen target list and a second approver." },
+    { title: "LDAPS cutover", status: "ready", detail: "Adapter and preflight are ready; needs the lab DC." },
+    { title: "Monthly partitioning for interface_samples", status: "planned", detail: "Retention works; partitioning is next." },
+  ],
+  generated_at: "2026-11-30T00:15:00Z",
+};
+
 const CANDIDATES = {
   cutoff_days: 90,
   margin_days: 14,
@@ -300,7 +334,7 @@ function makeApi(options: {
         return jsonResponse({ items: [PILOT_USERS, PILOT_COMPUTERS], next_cursor: null });
       }
       if (url.includes(`parent_id=${PILOT_USERS_OU}`)) {
-        return jsonResponse({ items: [alice(state.locked), BOB], next_cursor: null });
+        return jsonResponse({ items: [alice(state.locked), BOB, CAROL_DISABLED], next_cursor: null });
       }
       return jsonResponse({ items: [LAB], next_cursor: null });
     }
@@ -333,6 +367,29 @@ function makeApi(options: {
     if (url.endsWith("/network/devices")) return jsonResponse({ items: [DEVICE] });
     if (url.includes("/audit/events")) return jsonResponse({ items: EVENTS });
     if (url.includes("/ad/stale-candidates")) return jsonResponse(CANDIDATES);
+    if (url.endsWith("/api/v1/status")) return jsonResponse(STATUS);
+    if (url.includes("/enable") && method === "POST") {
+      return jsonResponse({
+        operation_id: "en-1",
+        target_id: "00000000-0000-0000-0000-000000000206",
+        action: "enable",
+        outcome: "succeeded",
+        detail_code: null,
+        deduplicated: false,
+      });
+    }
+    if (url.includes("/move") && method === "POST") {
+      return jsonResponse({
+        operation_id: "mv-1",
+        target_id: ALICE,
+        action: "move",
+        outcome: "succeeded",
+        detail_code: null,
+        new_distinguished_name:
+          "CN=Alice Helpdesk Test,OU=Pilot Computers,OU=AD-NMS Lab,DC=example,DC=test",
+        deduplicated: false,
+      });
+    }
     if (url.includes("/inventory-jobs") && method === "POST") {
       return jsonResponse({ operation_id: "op-1", endpoint_id: "ep-1", status: "queued" }, 202);
     }
@@ -590,6 +647,61 @@ describe("App", () => {
     ).toBeInTheDocument();
     const call = fetchMock.mock.calls.find(([url]) => String(url).includes("/inventory-jobs"));
     expect(call?.[1]?.method).toBe("POST");
+  });
+
+  it("enables a disabled account from the tree", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Directory" }));
+    fireEvent.click(await screen.findByRole("button", { name: /AD-NMS Lab/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Pilot Users/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Enable Carol Disabled" }));
+
+    expect(await screen.findByText("Carol Disabled enabled")).toBeInTheDocument();
+  });
+
+  it("moves an account to another OU", async () => {
+    const fetchMock = stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Directory" }));
+    fireEvent.click(await screen.findByRole("button", { name: /AD-NMS Lab/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Pilot Users/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Move Alice Helpdesk Test" }));
+
+    const form = await screen.findByRole("form", { name: "Move Alice Helpdesk Test" });
+    fireEvent.change(screen.getByLabelText("Destination OU"), {
+      target: { value: PILOT_COMPUTERS_OU },
+    });
+    fireEvent.submit(form);
+
+    expect(
+      await screen.findByText("Moved Alice Helpdesk Test to Pilot Computers"),
+    ).toBeInTheDocument();
+    const moveCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/move"));
+    const body = JSON.parse(String(moveCall?.[1]?.body));
+    expect(body.destination_id).toBe(PILOT_COMPUTERS_OU);
+    expect(body.expected_dn).toContain("OU=Pilot Users");
+  });
+
+  it("reports readiness, the roadmap, and which controls this session holds", async () => {
+    stubFetch(makeApi({ user: ADMIN }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Status" }));
+
+    expect(await screen.findByText("Active Directory")).toBeInTheDocument();
+    expect(
+      screen.getByText("In-memory fixture tree; no domain controller is contacted"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("LDAPS cutover")).toBeInTheDocument();
+    expect(screen.getByText("Pending approvals")).toBeInTheDocument();
+
+    const collectRow = screen.getByText("Collect endpoint inventory").closest("li") as HTMLElement;
+    expect(within(collectRow).getByText("locked")).toBeInTheDocument();
+    const auditRow = screen.getByText("Read the audit trail").closest("li") as HTMLElement;
+    expect(within(auditRow).getByText("allowed")).toBeInTheDocument();
   });
 
   it("lists audit activity newest first", async () => {

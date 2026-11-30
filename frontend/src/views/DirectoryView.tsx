@@ -13,14 +13,25 @@ function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
 }
 
-export function DirectoryView() {
+function logon(value: string | null | undefined) {
+  if (!value) {
+    return "never signed in";
+  }
+  return `last logon ${new Date(value).toLocaleDateString()}`;
+}
+
+export function DirectoryView({ permissions }: { permissions: string[] }) {
   const [childrenByParent, setChildrenByParent] = useState<Record<string, DirectoryObject[]>>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [resetTarget, setResetTarget] = useState<DirectoryObject | null>(null);
+  const [moveTarget, setMoveTarget] = useState<DirectoryObject | null>(null);
+  const [moveDestination, setMoveDestination] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const can = (permission: string) => permissions.includes(permission);
 
   const loadChildren = useCallback(async (parentId: string | null) => {
     const items: DirectoryObject[] = [];
@@ -77,6 +88,24 @@ export function DirectoryView() {
     }
   }
 
+  async function enableAccount(target: DirectoryObject) {
+    setBusy(true);
+    setStatus("");
+    try {
+      const result = await api.enableUser(target.id);
+      setStatus(
+        result.detail_code === "already_enabled"
+          ? `${target.name} was already enabled`
+          : `${target.name} enabled`,
+      );
+      await loadChildren(target.parent_id);
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submitReset(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!resetTarget) {
@@ -103,10 +132,43 @@ export function DirectoryView() {
     }
   }
 
+  const destinations = Object.values(childrenByParent)
+    .flat()
+    .filter(
+      (node) =>
+        node.object_type === "ou" &&
+        node.id !== moveTarget?.parent_id &&
+        node.id !== moveTarget?.id,
+    );
+
+  async function submitMove(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!moveTarget || !moveDestination) {
+      return;
+    }
+    const destination = destinations.find((item) => item.id === moveDestination);
+    const previousParent = moveTarget.parent_id;
+    setBusy(true);
+    setStatus("");
+    try {
+      await api.moveUser(moveTarget.id, moveDestination, moveTarget.distinguished_name);
+      setStatus(`Moved ${moveTarget.name} to ${destination?.name ?? "the selected OU"}`);
+      setMoveTarget(null);
+      setMoveDestination("");
+      await loadChildren(previousParent);
+      await loadChildren(moveDestination);
+    } catch (error) {
+      setStatus(describe(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function renderNode(node: DirectoryObject): ReactNode {
     const isOu = node.object_type === "ou";
     const isOpen = expanded.has(node.id);
     const children = childrenByParent[node.id];
+    const disabled = node.object_type === "user" && node.enabled === false;
     return (
       <li key={node.id}>
         <div className="node">
@@ -127,26 +189,43 @@ export function DirectoryView() {
           )}
           <span className="node-kind">{node.object_type}</span>
           {node.object_type === "user" && (
-            <span className={node.account_locked ? "chip warn" : "chip ok"}>
-              {node.account_locked ? "locked" : "active"}
+            <span
+              className={disabled ? "chip crit" : node.account_locked ? "chip warn" : "chip ok"}
+            >
+              {disabled ? "disabled" : node.account_locked ? "locked" : "active"}
             </span>
           )}
           {node.object_type === "user" && (
+            <span className="node-kind">{logon(node.last_logon_at)}</span>
+          )}
+          {node.object_type === "user" && (
             <span className="node-actions">
-              <button
-                type="button"
-                className="btn ghost tiny"
-                aria-label={`Unlock ${node.name}`}
-                disabled={busy}
-                onClick={() => void unlockAccount(node)}
-              >
-                Unlock
-              </button>
+              {disabled ? (
+                <button
+                  type="button"
+                  className="btn ghost tiny"
+                  aria-label={`Enable ${node.name}`}
+                  disabled={busy || !can("ad.user.enable")}
+                  onClick={() => void enableAccount(node)}
+                >
+                  Enable
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn ghost tiny"
+                  aria-label={`Unlock ${node.name}`}
+                  disabled={busy || !can("ad.user.unlock")}
+                  onClick={() => void unlockAccount(node)}
+                >
+                  Unlock
+                </button>
+              )}
               <button
                 type="button"
                 className="btn ghost tiny"
                 aria-label={`Reset password for ${node.name}`}
-                disabled={busy}
+                disabled={busy || !can("ad.user.reset")}
                 onClick={() => {
                   setResetTarget(node);
                   setPassword("");
@@ -155,6 +234,19 @@ export function DirectoryView() {
                 }}
               >
                 Reset password
+              </button>
+              <button
+                type="button"
+                className="btn ghost tiny"
+                aria-label={`Move ${node.name}`}
+                disabled={busy || !can("ad.user.move")}
+                onClick={() => {
+                  setMoveTarget(node);
+                  setMoveDestination("");
+                  setStatus("");
+                }}
+              >
+                Move
               </button>
             </span>
           )}
@@ -246,6 +338,51 @@ export function DirectoryView() {
                     setResetTarget(null);
                     setPassword("");
                     setConfirmation("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {moveTarget && (
+            <form
+              className="form-panel"
+              aria-label={`Move ${moveTarget.name}`}
+              onSubmit={(event) => void submitMove(event)}
+            >
+              <h3>Move account</h3>
+              <p className="target">{moveTarget.distinguished_name}</p>
+              <label className="field">
+                Destination OU
+                <select
+                  value={moveDestination}
+                  onChange={(event) => setMoveDestination(event.target.value)}
+                  required
+                >
+                  <option value="">Select an organizational unit…</option>
+                  {destinations.map((node) => (
+                    <option key={node.id} value={node.id}>
+                      {node.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="form-note">
+                Only OUs already visible in your scope can be targets. The current DN is sent as a
+                concurrency check.
+              </p>
+              <div className="form-actions">
+                <button type="submit" className="btn" disabled={busy || !moveDestination}>
+                  Move
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setMoveTarget(null);
+                    setMoveDestination("");
                   }}
                 >
                   Cancel

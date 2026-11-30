@@ -37,6 +37,8 @@ class DirectoryObject(BaseModel):
     name: str
     distinguished_name: str
     account_locked: bool | None = None
+    enabled: bool | None = None
+    last_logon_at: datetime | None = None
 
 
 class DirectoryObjectPage(BaseModel):
@@ -116,6 +118,8 @@ def _summarize(record: DirectoryRecord) -> DirectoryObject:
         name=record.name,
         distinguished_name=record.distinguished_name,
         account_locked=record.account_locked,
+        enabled=record.enabled if record.object_type == "user" else None,
+        last_logon_at=record.last_logon_at if record.object_type == "user" else None,
     )
 
 

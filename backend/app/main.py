@@ -21,6 +21,7 @@ from app.endpoints import router as endpoints_router
 from app.network import router as network_router
 from app.plans import router as plans_router
 from app.stale import router as stale_router
+from app.status import router as status_router
 from app.worker import record_fixture_result
 
 settings = get_settings()
@@ -39,6 +40,7 @@ app.include_router(audit_router)
 app.include_router(stale_router)
 app.include_router(plans_router)
 app.include_router(endpoints_router)
+app.include_router(status_router)
 
 
 class FixtureJobRequest(BaseModel):

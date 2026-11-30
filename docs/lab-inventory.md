@@ -38,3 +38,20 @@ Record aliases only. Keep secrets and production identifiers outside version con
 - Deny directory writes outside the pilot OU using the service account's delegated permissions.
 - Deny WinRM access to domain controllers using the endpoint service account.
 - Deny SNMP writes using the network collector identity and device policy.
+
+## Cutover checklist
+
+Run these before flipping either integration live, and paste the output into the
+transport evidence table.
+
+| Step | Command | Evidence to keep |
+|---|---|---|
+| LDAPS bind and scoped read | `uv run --project backend python scripts/verify_ldaps.py` | Full output, including the per-scope counts and the GUID lookup line |
+| LDAPS denied write outside the pilot OU | Attempt one unlock against an account in a non-delegated OU | Expected denial message, no change on the DC |
+| LDAPS certificate rejection | Point `ADNMS_AD_LDAP_HOST` at a name the certificate does not cover, then revert | Connection failure, never a successful bind |
+| WinRM collection | `uv run --project backend python scripts/verify_winrm.py --host <alias>` | Elapsed time, OS string, application count |
+| WinRM denied identity | Run the same command with an account that has no WinRM rights | Connection refused or authorization failure |
+| WinRM offline target | Stop the target, collect again | Endpoint shows `error`, previous snapshot still readable |
+
+Update the ownership table at the same time: an unowned integration is not ready
+for a pilot, regardless of what the scripts report.

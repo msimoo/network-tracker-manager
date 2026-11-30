@@ -127,6 +127,19 @@ uv run --project backend python scripts/enroll_device.py \
 
 It is a development aid only, binds to loopback, and is never imported by the application.
 
+## Readiness and cutover
+
+The console's **Status** view answers "what does this deployment actually do right now?" — the transport each integration is using, live counts, an index of every control with the permission it needs, and the roadmap split into done / ready / blocked / planned. The same data is available at `GET /api/v1/status`.
+
+Two preflight scripts run the real transport with the credentials the application will use, and modify nothing:
+
+```bash
+uv run --project backend python scripts/verify_ldaps.py
+uv run --project backend python scripts/verify_winrm.py --host LAB-CLIENT-01
+```
+
+Both exit `2` when the integration is not configured, `1` on failure, and `0` when ready. Cutover procedures, expected output, rollback steps, and the evidence to record live in `docs/runbooks/ldaps-cutover.md` and `docs/runbooks/winrm-enablement.md`; `docs/lab-inventory.md` carries the checklist and the evidence table.
+
 ## Checks
 
 ```powershell
