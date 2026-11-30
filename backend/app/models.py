@@ -193,12 +193,45 @@ class Endpoint(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     hostname: Mapped[str] = mapped_column(String(255), index=True)
     site: Mapped[str] = mapped_column(String(64), index=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    mac_address: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ad_object_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     os_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     os_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="enrolled")
+    online: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    last_probe_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    logged_in_user: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    uptime_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
+    pending_reboot: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class EndpointAction(Base):
+    """Durable record of one remote control action run against a managed PC."""
+
+    __tablename__ = "endpoint_actions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    endpoint_id: Mapped[str] = mapped_column(
+        ForeignKey("endpoints.id", ondelete="CASCADE"), index=True
+    )
+    batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    actor_subject: Mapped[str] = mapped_column(String(255), index=True)
+    action: Mapped[str] = mapped_column(String(64))
+    parameters: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    outcome: Mapped[str] = mapped_column(String(32))
+    detail_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 
@@ -350,4 +383,105 @@ class Alert(Base):
     resolved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolution: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class MaintenanceWindow(Base):
+    """Scheduled bulk fleet action executed at a future maintenance time."""
+
+    __tablename__ = "maintenance_windows"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    site: Mapped[str] = mapped_column(String(64), index=True)
+    endpoint_ids: Mapped[list[str]] = mapped_column(JSON)
+    action: Mapped[str] = mapped_column(String(64))
+    parameters: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    warning_message: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    state: Mapped[str] = mapped_column(String(24), default="scheduled", index=True)
+    created_by: Mapped[str] = mapped_column(String(255))
+    result_summary: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PortBounceRequest(Base):
+    """Two-person approved bounce request for an access-classified switch port."""
+
+    __tablename__ = "port_bounce_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    device_id: Mapped[str] = mapped_column(
+        ForeignKey("network_devices.id", ondelete="CASCADE"), index=True
+    )
+    interface_id: Mapped[str] = mapped_column(
+        ForeignKey("network_interfaces.id", ondelete="CASCADE"), index=True
+    )
+    site: Mapped[str] = mapped_column(String(64), index=True)
+    reason: Mapped[str] = mapped_column(String(255))
+    state: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    requested_by: Mapped[str] = mapped_column(String(255))
+    approved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LatencyProbe(Base):
+    """One SMB or LDAP latency measurement for local-network diagnostics."""
+
+    __tablename__ = "latency_probes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    probe_type: Mapped[str] = mapped_column(String(16), index=True)
+    target: Mapped[str] = mapped_column(String(255))
+    site: Mapped[str] = mapped_column(String(64), index=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    probed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
+    )
+
+
+class DnsRecord(Base):
+    """Internal AD-integrated DNS record managed by DC Admin."""
+
+    __tablename__ = "dns_records"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    zone: Mapped[str] = mapped_column(String(128), index=True)
+    name: Mapped[str] = mapped_column(String(128), index=True)
+    record_type: Mapped[str] = mapped_column(String(16))
+    value: Mapped[str] = mapped_column(String(255))
+    ttl: Mapped[int] = mapped_column(Integer, default=3600)
+    site: Mapped[str] = mapped_column(String(64), index=True)
+    updated_by: Mapped[str] = mapped_column(String(255))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class DhcpLease(Base):
+    """Local-network DHCP lease or static reservation."""
+
+    __tablename__ = "dhcp_leases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    scope_name: Mapped[str] = mapped_column(String(128))
+    site: Mapped[str] = mapped_column(String(64), index=True)
+    ip_address: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    mac_address: Mapped[str] = mapped_column(String(32), index=True)
+    hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reserved: Mapped[bool] = mapped_column(Boolean, default=False)
+    state: Mapped[str] = mapped_column(String(24), default="active")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
 

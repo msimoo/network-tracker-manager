@@ -67,6 +67,35 @@ class Settings(BaseSettings):
     winrm_password: SecretStr | None = None
     winrm_transport: Literal["ntlm", "kerberos", "credssp"] = "ntlm"
     winrm_operation_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    # Fleet control. Disruptive actions (restart, shutdown, log off) and bulk
+    # runs are bounded so one click cannot take the whole site down.
+    endpoint_bulk_max: int = Field(default=50, ge=1, le=500)
+    endpoint_restart_delay_seconds: int = Field(default=60, ge=0, le=3600)
+    endpoint_probe_timeout_seconds: float = Field(default=1.5, gt=0, le=10)
+    wol_enabled: bool = False
+    wol_broadcast_address: str = "255.255.255.255"
+    wol_port: int = Field(default=9, ge=1, le=65535)
+    wol_site_broadcasts: dict[str, str] = Field(default_factory=dict)
+    # Groups whose membership is never changed from the console, whatever the
+    # caller's role. Matched case-insensitively against the group name.
+    ad_protected_groups: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: [
+            "Domain Admins",
+            "Enterprise Admins",
+            "Schema Admins",
+            "Administrators",
+            "Account Operators",
+            "Backup Operators",
+            "Server Operators",
+            "Print Operators",
+            "Group Policy Creator Owners",
+            "Key Admins",
+            "Enterprise Key Admins",
+        ]
+    )
+    # New accounts may only be created in OUs inside the caller's scope;
+    # this is the UPN suffix they receive.
+    ad_upn_suffix: str | None = None
     snmp_enabled: bool = False
     snmp_username: str | None = None
     snmp_auth_protocol: str = "sha"
@@ -77,7 +106,7 @@ class Settings(BaseSettings):
     snmp_retries: int = Field(default=1, ge=0, le=5)
     snmp_max_interfaces: int = Field(default=512, ge=1, le=4096)
 
-    @field_validator("ad_protected_accounts", mode="before")
+    @field_validator("ad_protected_accounts", "ad_protected_groups", mode="before")
     @classmethod
     def split_protected_accounts(cls, value: object) -> object:
         """Accept a comma-separated env value as well as a JSON list."""
@@ -99,6 +128,7 @@ class Settings(BaseSettings):
             "network_operator",
             "network_approver",
             "platform_admin",
+            "dc_admin",
         }
         if unknown_roles := set(self.oidc_role_map.values()) - allowed_roles:
             raise ValueError(f"Unknown OIDC role mappings: {', '.join(sorted(unknown_roles))}")

@@ -20,6 +20,7 @@ from app.database import SessionLocal
 from app.models import AuthSession
 from app.endpoints import router as endpoints_router
 from app.network import router as network_router
+from app.network_infra import router as network_infra_router
 from app.operations import router as operations_router
 from app.plans import router as plans_router
 from app.stale import router as stale_router
@@ -38,6 +39,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(ad_router)
 app.include_router(network_router)
+app.include_router(network_infra_router)
 app.include_router(audit_router)
 app.include_router(stale_router)
 app.include_router(plans_router)

@@ -5,6 +5,7 @@ import { ActivityView } from "./views/ActivityView";
 import { AlertsView } from "./views/AlertsView";
 import { DirectoryView } from "./views/DirectoryView";
 import { EndpointsView } from "./views/EndpointsView";
+import { InfrastructureView } from "./views/InfrastructureView";
 import { NetworkView } from "./views/NetworkView";
 import { Overview } from "./views/Overview";
 import { StatusView } from "./views/StatusView";
@@ -16,6 +17,7 @@ type View =
   | "directory"
   | "review"
   | "telemetry"
+  | "infrastructure"
   | "endpoints"
   | "activity"
   | "status";
@@ -26,6 +28,7 @@ const NAV: { id: View; label: string; permission: string | null }[] = [
   { id: "directory", label: "Directory", permission: "ad.read" },
   { id: "review", label: "Review", permission: "ad.read" },
   { id: "telemetry", label: "Telemetry", permission: "network.read" },
+  { id: "infrastructure", label: "Infrastructure", permission: "network.read" },
   { id: "endpoints", label: "Endpoints", permission: "endpoint.read" },
   { id: "activity", label: "Activity", permission: "audit.read" },
   { id: "status", label: "Status", permission: null },
@@ -162,7 +165,7 @@ export function App() {
   }, [user]);
 
   async function signIn(
-    role: "helpdesk" | "platform_admin" | "endpoint_operator",
+    role: "helpdesk" | "platform_admin" | "endpoint_operator" | "dc_admin",
     identity?: { subject: string; display_name: string },
   ) {
     setMessage("");
@@ -216,7 +219,19 @@ export function App() {
               <div className="guest-actions">
                 {import.meta.env.DEV && (
                   <>
-                    <button type="button" className="btn" onClick={() => void signIn("helpdesk")}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() =>
+                        void signIn("dc_admin", {
+                          subject: "fixture-dc-admin",
+                          display_name: "DC Admin",
+                        })
+                      }
+                    >
+                      DC Admin sign-in
+                    </button>
+                    <button type="button" className="btn ghost" onClick={() => void signIn("helpdesk")}>
                       Local fixture sign-in
                     </button>
                     <button
@@ -341,8 +356,30 @@ export function App() {
             canConfigure={can("network.configure")}
           />
         )}
+        {active === "infrastructure" && (
+          <InfrastructureView
+            sites={user.scopes
+              .filter((scope) => scope.startsWith("site:"))
+              .map((scope) => scope.slice(5))}
+            subject={user.subject}
+            canPoll={can("network.poll")}
+            canRequestBounce={can("network.change.request")}
+            canApproveBounce={can("network.change.approve")}
+            canManageInfra={can("network.infra.manage")}
+          />
+        )}
         {active === "endpoints" && (
-          <EndpointsView canCollect={can("endpoint.change")} canManage={can("endpoint.change")} />
+          <EndpointsView
+            canCollect={can("endpoint.change")}
+            canManage={can("endpoint.change")}
+            canControl={can("endpoint.control")}
+            canPower={can("endpoint.power")}
+            canBulk={can("endpoint.bulk")}
+            canSyncAd={can("endpoint.change") && can("ad.read")}
+            sites={user.scopes
+              .filter((scope) => scope.startsWith("site:"))
+              .map((scope) => scope.slice(5))}
+          />
         )}
         {active === "activity" && <ActivityView />}
         {active === "status" && <StatusView permissions={user.permissions} />}

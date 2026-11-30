@@ -1040,4 +1040,72 @@ describe("App", () => {
     expect(screen.getAllByText("succeeded").length).toBeGreaterThan(0);
     expect(screen.getByText("rejected")).toBeInTheDocument();
   });
+
+  it("lets a DC admin search the directory and run remote PC controls", async () => {
+    const dcAdmin = {
+      ...ADMIN,
+      role: "dc_admin",
+      permissions: [
+        ...ADMIN.permissions,
+        "ad.user.create",
+        "ad.group.manage",
+        "ad.computer.manage",
+        "endpoint.change",
+        "endpoint.control",
+        "endpoint.power",
+        "endpoint.bulk",
+      ],
+    };
+    const base = makeApi({ user: dcAdmin });
+    const fetchMock = stubFetch((url, init) => {
+      if (url.includes("/ad/search")) {
+        return jsonResponse({ items: [BOB], next_cursor: null });
+      }
+      if (url.endsWith("/endpoints/sync-ad") && init?.method === "POST") {
+        return jsonResponse({ site: "lab-a", created: 1, existing: 1, total_computers: 2 });
+      }
+      if (url.endsWith("/endpoints/ep-1/actions") && init?.method === "POST") {
+        return jsonResponse({
+          id: "act-1",
+          endpoint_id: "ep-1",
+          batch_id: null,
+          actor_subject: "fixture-user",
+          action: "probe",
+          parameters: {},
+          outcome: "succeeded",
+          detail_code: null,
+          output: "online · user=CORP\\alice · cpu=12%",
+          created_at: "2026-11-30T00:15:00Z",
+        });
+      }
+      if (url.endsWith("/endpoints/ep-1/actions")) {
+        return jsonResponse([]);
+      }
+      return base(url, init);
+    });
+
+    render(<App />);
+
+    // Directory search
+    fireEvent.click(await screen.findByRole("button", { name: "Directory" }));
+    fireEvent.change(await screen.findByLabelText("Search directory"), {
+      target: { value: "Bob" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(await screen.findByText("Bob Warehouse")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New user" })).toBeInTheDocument();
+
+    // Endpoints AD sync + remote probe
+    fireEvent.click(screen.getByRole("button", { name: "Endpoints" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sync from AD" }));
+    expect(await screen.findByText(/AD sync for lab-a: 1 added/)).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Probe now" }));
+    expect(await screen.findByText(/probe: online/)).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) => String(url).endsWith("/endpoints/ep-1/actions") && init?.method === "POST",
+      ),
+    ).toBe(true);
+  });
 });

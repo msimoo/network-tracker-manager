@@ -37,7 +37,7 @@ ROADMAP: list[dict[str, str]] = [
     {
         "title": "Scoped directory operations",
         "status": "done",
-        "detail": "Unlock, password reset, enable, and move by GUID, each audited with duplicate-submission protection.",
+        "detail": "Search, user creation, unlock, password reset, enable/disable, OU move, group membership (with protected-group guard), and computer account control.",
     },
     {
         "title": "Reviewed bulk disable",
@@ -60,9 +60,9 @@ ROADMAP: list[dict[str, str]] = [
         "detail": "Collector, storage, and view are ready. Needs one domain-joined VM with WinRM enabled for the collection identity.",
     },
     {
-        "title": "Rename on client workstations",
-        "status": "blocked",
-        "detail": "Depends on WinRM and a maintenance window; requires delegated domain rights and a tested rollback.",
+        "title": "DC Admin fleet control",
+        "status": "done",
+        "detail": "Health probes, live sessions, force logoff, gpupdate, services, printer mapping, messages, restart/shutdown, Wake-on-LAN, safe rename, AD computer sync, and bulk fleet runs.",
     },
     {
         "title": "Monthly partitioning for interface_samples",

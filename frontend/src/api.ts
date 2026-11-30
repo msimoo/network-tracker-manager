@@ -9,12 +9,43 @@ export type CurrentUser = {
 export type DirectoryObject = {
   id: string;
   parent_id: string | null;
-  object_type: "ou" | "user" | "computer";
+  object_type: "ou" | "user" | "computer" | "group";
   name: string;
   distinguished_name: string;
   account_locked: boolean | null;
   enabled?: boolean | null;
   last_logon_at?: string | null;
+  sam_account_name?: string | null;
+  dns_host_name?: string | null;
+  protected?: boolean | null;
+  title?: string | null;
+  department?: string | null;
+  telephone_number?: string | null;
+  allowed_workstations?: string | null;
+  account_expires_at?: string | null;
+  must_change_password?: boolean | null;
+};
+
+export type LapsResponse = {
+  computer_id: string;
+  computer_name: string;
+  account_name: string;
+  password: string;
+  expires_at: string | null;
+};
+
+export type BulkImportResponse = {
+  dry_run: boolean;
+  total: number;
+  succeeded: number;
+  rejected: number;
+  rows: {
+    row: number;
+    sam_account_name: string;
+    display_name: string;
+    status: string;
+    detail: string | null;
+  }[];
 };
 
 export type DirectoryPage = {
@@ -83,14 +114,187 @@ export type EndpointSummary = {
   id: string;
   hostname: string;
   site: string;
+  ip_address?: string | null;
+  mac_address?: string | null;
+  ad_object_id?: string | null;
   os_name: string | null;
   os_version: string | null;
   status: string;
+  online?: boolean | null;
+  last_probe_at?: string | null;
+  logged_in_user?: string | null;
+  uptime_seconds?: number | null;
+  quarantined?: boolean;
+  pending_reboot?: boolean | null;
   last_error: string | null;
   last_seen_at: string | null;
   snapshot_at: string | null;
   snapshot_status: string | null;
   item_count: number;
+};
+
+export type EndpointActionName =
+  | "probe"
+  | "gpupdate"
+  | "message"
+  | "map_printer"
+  | "service_control"
+  | "kill_process"
+  | "software_install"
+  | "software_uninstall"
+  | "windows_update"
+  | "bitlocker_status"
+  | "network_repair"
+  | "lock_screen"
+  | "restart"
+  | "shutdown"
+  | "logoff"
+  | "wol"
+  | "rename"
+  | "local_admin"
+  | "usb_storage"
+  | "toggle_rdp"
+  | "quarantine"
+  | "unquarantine";
+
+export type ProcessView = {
+  pid: number;
+  name: string;
+  memory_mb: number;
+  cpu_sec: number | null;
+};
+
+export type EventLogView = {
+  time_created: string;
+  event_id: number;
+  level: string;
+  provider: string;
+  message: string;
+};
+
+export type LocalAdminView = {
+  name: string;
+  object_class: string;
+  principal_source: string;
+};
+
+export type MaintenanceWindowView = {
+  id: string;
+  name: string;
+  site: string;
+  endpoint_ids: string[];
+  action: string;
+  warning_message: string | null;
+  scheduled_for: string;
+  state: string;
+  created_by: string;
+  result_summary: Record<string, unknown> | null;
+};
+
+export type LanScanResult = {
+  cidr: string;
+  site: string;
+  scanned_hosts: number;
+  rogue_count: number;
+  discovered: {
+    ip_address: string;
+    hostname: string | null;
+    open_ports: number[];
+    classification: "managed" | "ad_only" | "rogue";
+    endpoint_id: string | null;
+  }[];
+};
+
+export type BounceView = {
+  id: string;
+  device_id: string;
+  interface_id: string;
+  site: string;
+  reason: string;
+  state: string;
+  requested_by: string;
+  approved_by: string | null;
+  detail: string | null;
+  created_at: string;
+};
+
+export type ProbeView = {
+  id: string;
+  probe_type: string;
+  target: string;
+  site: string;
+  latency_ms: number | null;
+  ok: boolean;
+  detail: string | null;
+  probed_at: string;
+};
+
+export type DnsRecordView = {
+  id: string;
+  zone: string;
+  name: string;
+  record_type: string;
+  value: string;
+  ttl: number;
+  site: string;
+  updated_by: string;
+};
+
+export type DhcpLeaseView = {
+  id: string;
+  scope_name: string;
+  site: string;
+  ip_address: string;
+  mac_address: string;
+  hostname: string | null;
+  reserved: boolean;
+  state: string;
+};
+
+export type EndpointActionView = {
+  id: string;
+  endpoint_id: string;
+  batch_id: string | null;
+  actor_subject: string;
+  action: string;
+  parameters: Record<string, unknown>;
+  outcome: string;
+  detail_code: string | null;
+  output: string | null;
+  created_at: string;
+};
+
+export type BulkActionResponse = {
+  batch_id: string;
+  action: string;
+  succeeded: number;
+  failed: number;
+  results: {
+    endpoint_id: string;
+    hostname: string;
+    outcome: string;
+    output: string | null;
+    action_id: string | null;
+  }[];
+};
+
+export type AdSyncResult = {
+  site: string;
+  created: number;
+  existing: number;
+  total_computers: number;
+};
+
+export type SessionView = {
+  username: string;
+  session_id: number;
+  state: string;
+};
+
+export type ServiceView = {
+  name: string;
+  display_name: string;
+  status: string;
 };
 
 export type InventoryItem = {
@@ -321,7 +525,7 @@ export const api = {
   me: () => request<CurrentUser>("/api/v1/auth/me"),
 
   signInLocally: (
-    role: "helpdesk" | "platform_admin" | "endpoint_operator",
+    role: "helpdesk" | "platform_admin" | "endpoint_operator" | "dc_admin",
     identity?: { subject: string; display_name: string },
   ) =>
     request<{ csrf_token: string }>("/api/v1/auth/dev-session", {
@@ -330,7 +534,7 @@ export const api = {
         role,
         ...identity,
         scopes:
-          role === "platform_admin"
+          role === "platform_admin" || role === "dc_admin"
             ? ["fixture:local", "ou:pilot", "site:lab-a", "site:lab-b"]
             : role === "endpoint_operator"
               ? ["site:lab-a", "site:lab-b"]
@@ -546,7 +750,127 @@ export const api = {
   status: () => request<SystemStatus>("/api/v1/status"),
 
   endpoints: () =>
-    request<{ collector_ready: boolean; items: EndpointSummary[] }>("/api/v1/endpoints"),
+    request<{ collector_ready: boolean; wol_ready?: boolean; items: EndpointSummary[] }>(
+      "/api/v1/endpoints",
+    ),
+
+  searchDirectory: (q: string, objectType?: "user" | "computer" | "group") => {
+    const params = new URLSearchParams({ q });
+    if (objectType) {
+      params.set("object_type", objectType);
+    }
+    return request<DirectoryPage>(`/api/v1/ad/search?${params.toString()}`);
+  },
+
+  createUser: (payload: {
+    parent_ou_id: string;
+    given_name: string;
+    surname: string;
+    sam_account_name: string;
+    display_name?: string;
+    password: string;
+    enabled?: boolean;
+    must_change_password?: boolean;
+  }) =>
+    request<DirectoryObject>("/api/v1/ad/users", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, request_key: newRequestKey() }),
+    }),
+
+  disableUser: (targetId: string) =>
+    request<OperationResult>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/disable`, {
+      method: "POST",
+      body: JSON.stringify({ request_key: newRequestKey() }),
+    }),
+
+  groups: () => request<DirectoryPage>("/api/v1/ad/groups"),
+
+  userGroups: (targetId: string) =>
+    request<DirectoryPage>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/groups`),
+
+  addGroupMember: (groupId: string, memberId: string) =>
+    request<{ operation_id: string; outcome: string; detail_code: string | null }>(
+      `/api/v1/ad/groups/${encodeURIComponent(groupId)}/members`,
+      {
+        method: "POST",
+        body: JSON.stringify({ member_id: memberId, request_key: newRequestKey() }),
+      },
+    ),
+
+  removeGroupMember: (groupId: string, memberId: string) =>
+    request<{ operation_id: string; outcome: string; detail_code: string | null }>(
+      `/api/v1/ad/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(memberId)}?request_key=${encodeURIComponent(newRequestKey())}`,
+      { method: "DELETE" },
+    ),
+
+  enableComputer: (targetId: string) =>
+    request<OperationResult>(`/api/v1/ad/computers/${encodeURIComponent(targetId)}/enable`, {
+      method: "POST",
+      body: JSON.stringify({ request_key: newRequestKey() }),
+    }),
+
+  disableComputer: (targetId: string) =>
+    request<OperationResult>(`/api/v1/ad/computers/${encodeURIComponent(targetId)}/disable`, {
+      method: "POST",
+      body: JSON.stringify({ request_key: newRequestKey() }),
+    }),
+
+  moveComputer: (targetId: string, destinationId: string, expectedDn: string) =>
+    request<{ operation_id: string; new_distinguished_name: string }>(
+      `/api/v1/ad/computers/${encodeURIComponent(targetId)}/move`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          destination_id: destinationId,
+          expected_dn: expectedDn,
+          request_key: newRequestKey(),
+        }),
+      },
+    ),
+
+  syncEndpointsFromAd: (site: string) =>
+    request<AdSyncResult>("/api/v1/endpoints/sync-ad", {
+      method: "POST",
+      body: JSON.stringify({ site }),
+    }),
+
+  updateEndpoint: (
+    endpointId: string,
+    payload: { site?: string; ip_address?: string | null; mac_address?: string | null },
+  ) =>
+    request<EndpointSummary>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  runEndpointAction: (
+    endpointId: string,
+    action: EndpointActionName,
+    parameters: Record<string, unknown> = {},
+  ) =>
+    request<EndpointActionView>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/actions`, {
+      method: "POST",
+      body: JSON.stringify({ action, parameters }),
+    }),
+
+  endpointActions: (endpointId: string) =>
+    request<EndpointActionView[]>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/actions`),
+
+  endpointSessions: (endpointId: string) =>
+    request<SessionView[]>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/sessions`),
+
+  endpointServices: (endpointId: string) =>
+    request<ServiceView[]>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/services`),
+
+  runBulkEndpointAction: (
+    endpointIds: string[],
+    action: EndpointActionName,
+    parameters: Record<string, unknown> = {},
+  ) =>
+    request<BulkActionResponse>("/api/v1/endpoints/bulk-actions", {
+      method: "POST",
+      body: JSON.stringify({ endpoint_ids: endpointIds, action, parameters }),
+    }),
 
   inventory: (endpointId: string) =>
     request<Inventory>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/inventory`),
@@ -562,4 +886,175 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ digest }),
     }),
+
+  // Section 1: AD & Identity extras
+  forcePasswordChange: (targetId: string) =>
+    request<OperationResult>(
+      `/api/v1/ad/users/${encodeURIComponent(targetId)}/force-password-change`,
+      { method: "POST", body: JSON.stringify({ request_key: newRequestKey() }) },
+    ),
+
+  setUserExpiration: (targetId: string, expiresAt: string | null) =>
+    request<DirectoryObject>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/expiration`, {
+      method: "PATCH",
+      body: JSON.stringify({ expires_at: expiresAt }),
+    }),
+
+  updateUserProfile: (
+    targetId: string,
+    payload: {
+      title?: string | null;
+      department?: string | null;
+      telephone_number?: string | null;
+      allowed_workstations?: string | null;
+    },
+  ) =>
+    request<DirectoryObject>(`/api/v1/ad/users/${encodeURIComponent(targetId)}/profile`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  bulkImportUsers: (parentOuId: string, csvText: string, dryRun: boolean) =>
+    request<BulkImportResponse>("/api/v1/ad/users/bulk-import", {
+      method: "POST",
+      body: JSON.stringify({ parent_ou_id: parentOuId, csv_text: csvText, dry_run: dryRun }),
+    }),
+
+  createOu: (parentOuId: string, name: string) =>
+    request<DirectoryObject>("/api/v1/ad/ous", {
+      method: "POST",
+      body: JSON.stringify({ parent_ou_id: parentOuId, name }),
+    }),
+
+  createGroup: (parentOuId: string, name: string) =>
+    request<DirectoryObject>("/api/v1/ad/groups", {
+      method: "POST",
+      body: JSON.stringify({ parent_ou_id: parentOuId, name }),
+    }),
+
+  groupMembers: (groupId: string) =>
+    request<DirectoryPage>(`/api/v1/ad/groups/${encodeURIComponent(groupId)}/members`),
+
+  retrieveLaps: (computerId: string, reason: string) =>
+    request<LapsResponse>(`/api/v1/ad/computers/${encodeURIComponent(computerId)}/laps`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+
+  // Section 2: Workstation triage & maintenance windows
+  endpointProcesses: (endpointId: string) =>
+    request<ProcessView[]>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/processes`),
+
+  endpointEventLogs: (
+    endpointId: string,
+    log: "System" | "Application" | "Security" = "System",
+    limit = 25,
+  ) =>
+    request<EventLogView[]>(
+      `/api/v1/endpoints/${encodeURIComponent(endpointId)}/event-logs?log=${log}&limit=${limit}`,
+    ),
+
+  endpointLocalAdmins: (endpointId: string) =>
+    request<LocalAdminView[]>(`/api/v1/endpoints/${encodeURIComponent(endpointId)}/local-admins`),
+
+  maintenanceWindows: () => request<MaintenanceWindowView[]>("/api/v1/endpoints/schedules"),
+
+  createMaintenanceWindow: (payload: {
+    name: string;
+    site: string;
+    endpoint_ids: string[];
+    action: EndpointActionName;
+    warning_message?: string | null;
+    scheduled_for: string;
+  }) =>
+    request<MaintenanceWindowView>("/api/v1/endpoints/schedules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  cancelMaintenanceWindow: (id: string) =>
+    request<MaintenanceWindowView>(`/api/v1/endpoints/schedules/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+    }),
+
+  runMaintenanceWindowNow: (id: string) =>
+    request<MaintenanceWindowView>(
+      `/api/v1/endpoints/schedules/${encodeURIComponent(id)}/run-now`,
+      { method: "POST" },
+    ),
+
+  // Section 3: LAN scan, probes, port bounce, DNS, DHCP
+  scanLan: (cidr: string, site: string) =>
+    request<LanScanResult>("/api/v1/network/scan", {
+      method: "POST",
+      body: JSON.stringify({ cidr, site }),
+    }),
+
+  bounceRequests: () => request<BounceView[]>("/api/v1/network/bounce-requests"),
+
+  requestPortBounce: (interfaceId: string, reason: string) =>
+    request<BounceView>(
+      `/api/v1/network/interfaces/${encodeURIComponent(interfaceId)}/bounce-requests`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+
+  approvePortBounce: (requestId: string) =>
+    request<BounceView>(`/api/v1/network/bounce-requests/${encodeURIComponent(requestId)}/approve`, {
+      method: "POST",
+    }),
+
+  rejectPortBounce: (requestId: string) =>
+    request<BounceView>(`/api/v1/network/bounce-requests/${encodeURIComponent(requestId)}/reject`, {
+      method: "POST",
+    }),
+
+  latencyProbes: () => request<ProbeView[]>("/api/v1/network/probes"),
+
+  runLatencyProbe: (probeType: "ldap" | "smb", target: string, site: string) =>
+    request<ProbeView>("/api/v1/network/probes/run", {
+      method: "POST",
+      body: JSON.stringify({ probe_type: probeType, target, site }),
+    }),
+
+  dnsRecords: () => request<DnsRecordView[]>("/api/v1/network/dns-records"),
+
+  createDnsRecord: (payload: {
+    zone: string;
+    name: string;
+    record_type: "A" | "AAAA" | "CNAME" | "PTR" | "TXT";
+    value: string;
+    ttl: number;
+    site: string;
+  }) =>
+    request<DnsRecordView>("/api/v1/network/dns-records", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteDnsRecord: (id: string) =>
+    request<void>(`/api/v1/network/dns-records/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  dhcpLeases: () => request<DhcpLeaseView[]>("/api/v1/network/dhcp-leases"),
+
+  createDhcpLease: (payload: {
+    scope_name: string;
+    site: string;
+    ip_address: string;
+    mac_address: string;
+    hostname?: string | null;
+    reserved: boolean;
+  }) =>
+    request<DhcpLeaseView>("/api/v1/network/dhcp-leases", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateDhcpLease: (id: string, payload: { reserved?: boolean; hostname?: string | null }) =>
+    request<DhcpLeaseView>(`/api/v1/network/dhcp-leases/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteDhcpLease: (id: string) =>
+    request<void>(`/api/v1/network/dhcp-leases/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

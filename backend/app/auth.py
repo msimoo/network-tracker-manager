@@ -60,6 +60,24 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     },
 }
 
+# The domain controller console: every platform permission plus the controls
+# that act on the whole fleet. Kept last so OIDC role resolution, which picks
+# the highest-ordered mapped role, prefers it.
+ROLE_PERMISSIONS["dc_admin"] = ROLE_PERMISSIONS["platform_admin"] | {
+    "ad.user.create",
+    "ad.group.manage",
+    "ad.computer.manage",
+    "ad.laps.read",
+    "endpoint.change",
+    "endpoint.control",
+    "endpoint.power",
+    "endpoint.bulk",
+    "network.change.request",
+    "network.change.approve",
+    "network.infra.manage",
+}
+ROLE_PERMISSIONS["endpoint_operator"].add("endpoint.control")
+
 if settings.oidc_metadata_url and settings.oidc_client_id and settings.oidc_client_secret:
     oauth.register(
         name="oidc",

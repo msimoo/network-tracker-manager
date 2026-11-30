@@ -12,10 +12,13 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from threading import Lock
 from typing import Literal, Protocol
+from uuid import uuid4
 
 from app.config import get_settings
 
-ObjectType = Literal["ou", "user", "computer"]
+ObjectType = Literal["ou", "user", "computer", "group"]
+SearchType = Literal["user", "computer", "group"]
+ACCOUNT_TYPES = ("user", "computer")
 
 
 def _days_ago(days: int) -> datetime:
@@ -38,6 +41,10 @@ class DirectoryUnavailable(DirectoryError):
     pass
 
 
+class ObjectExists(DirectoryError):
+    """A create would collide with an existing name or logon name."""
+
+
 @dataclass(frozen=True)
 class DirectoryRecord:
     """A directory object summary plus the scope it belongs to.
@@ -56,6 +63,35 @@ class DirectoryRecord:
     enabled: bool = True
     last_logon_at: datetime | None = None
     protected_reason: str | None = None
+    sam_account_name: str | None = None
+    dns_host_name: str | None = None
+    title: str | None = None
+    department: str | None = None
+    telephone_number: str | None = None
+    allowed_workstations: str | None = None
+    account_expires_at: datetime | None = None
+    must_change_password: bool = False
+
+
+@dataclass(frozen=True)
+class LapsPassword:
+    computer_id: str
+    computer_name: str
+    account_name: str
+    password: str
+    expires_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class NewUser:
+    """Validated attributes for an account the console creates."""
+
+    given_name: str
+    surname: str
+    sam_account_name: str
+    display_name: str
+    enabled: bool = True
+    must_change_password: bool = True
 
 
 @dataclass(frozen=True)
@@ -77,6 +113,24 @@ class Directory(Protocol):
 
     def list_users(self, scopes: set[str]) -> list[DirectoryRecord]: ...
 
+    def list_computers(self, scopes: set[str]) -> list[DirectoryRecord]: ...
+
+    def list_groups(self, scopes: set[str]) -> list[DirectoryRecord]: ...
+
+    def search(
+        self, scopes: set[str], query: str, object_type: SearchType | None, limit: int
+    ) -> list[DirectoryRecord]: ...
+
+    def groups_of(self, record: DirectoryRecord) -> list[DirectoryRecord]: ...
+
+    def add_member(self, group: DirectoryRecord, member: DirectoryRecord) -> bool: ...
+
+    def remove_member(self, group: DirectoryRecord, member: DirectoryRecord) -> bool: ...
+
+    def create_user(
+        self, parent: DirectoryRecord, spec: NewUser, password: str
+    ) -> DirectoryRecord: ...
+
     def reset_password(self, record: DirectoryRecord, new_password: str) -> None: ...
 
     def unlock(self, record: DirectoryRecord) -> bool: ...
@@ -84,6 +138,34 @@ class Directory(Protocol):
     def disable(self, record: DirectoryRecord) -> bool: ...
 
     def enable(self, record: DirectoryRecord) -> bool: ...
+
+    def move(self, record: DirectoryRecord, destination_dn: str) -> DirectoryRecord: ...
+
+    def force_password_change(self, record: DirectoryRecord) -> None: ...
+
+    def set_expiration(self, record: DirectoryRecord, expires_at: datetime | None) -> DirectoryRecord: ...
+
+    def update_user_profile(
+        self,
+        record: DirectoryRecord,
+        *,
+        title: str | None = None,
+        department: str | None = None,
+        telephone_number: str | None = None,
+        allowed_workstations: str | None = None,
+    ) -> DirectoryRecord: ...
+
+    def members_of(self, group: DirectoryRecord) -> list[DirectoryRecord]: ...
+
+    def create_ou(self, parent: DirectoryRecord, name: str) -> DirectoryRecord: ...
+
+    def delete_ou(self, record: DirectoryRecord) -> None: ...
+
+    def create_group(self, parent: DirectoryRecord, name: str) -> DirectoryRecord: ...
+
+    def delete_group(self, record: DirectoryRecord) -> None: ...
+
+    def get_laps_password(self, record: DirectoryRecord) -> LapsPassword: ...
 
 
 def check_password_policy(password: str) -> None:
@@ -197,6 +279,8 @@ def _seed_records() -> dict[str, DirectoryRecord]:
             name="LAB-CLIENT-01",
             distinguished_name=f"CN=LAB-CLIENT-01,{computers_dn}",
             scope="ou:pilot",
+            sam_account_name="LAB-CLIENT-01$",
+            dns_host_name="LAB-CLIENT-01.example.test",
         ),
         "00000000-0000-0000-0000-000000000302": DirectoryRecord(
             id="00000000-0000-0000-0000-000000000302",
@@ -205,6 +289,35 @@ def _seed_records() -> dict[str, DirectoryRecord]:
             name="LAB-CLIENT-02",
             distinguished_name=f"CN=LAB-CLIENT-02,{computers_dn}",
             scope="ou:pilot",
+            sam_account_name="LAB-CLIENT-02$",
+            dns_host_name="LAB-CLIENT-02.example.test",
+        ),
+        "00000000-0000-0000-0000-000000000501": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000501",
+            parent_id="00000000-0000-0000-0000-000000000109",
+            object_type="group",
+            name="Pilot Staff",
+            distinguished_name=f"CN=Pilot Staff,{users_dn}",
+            scope="ou:pilot",
+            sam_account_name="Pilot Staff",
+        ),
+        "00000000-0000-0000-0000-000000000502": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000502",
+            parent_id="00000000-0000-0000-0000-000000000109",
+            object_type="group",
+            name="Finance Share",
+            distinguished_name=f"CN=Finance Share,{users_dn}",
+            scope="ou:pilot",
+            sam_account_name="Finance Share",
+        ),
+        "00000000-0000-0000-0000-000000000503": DirectoryRecord(
+            id="00000000-0000-0000-0000-000000000503",
+            parent_id="00000000-0000-0000-0000-000000000109",
+            object_type="group",
+            name="Domain Admins",
+            distinguished_name=f"CN=Domain Admins,{users_dn}",
+            scope="ou:pilot",
+            sam_account_name="Domain Admins",
         ),
         "00000000-0000-0000-0000-000000000401": DirectoryRecord(
             id="00000000-0000-0000-0000-000000000401",
@@ -224,6 +337,14 @@ class FixtureDirectory:
 
     def __init__(self) -> None:
         self._records = _seed_records()
+        self._members: dict[str, set[str]] = {
+            "00000000-0000-0000-0000-000000000501": {
+                "00000000-0000-0000-0000-000000000201",
+                "00000000-0000-0000-0000-000000000202",
+            },
+            "00000000-0000-0000-0000-000000000502": {"00000000-0000-0000-0000-000000000203"},
+            "00000000-0000-0000-0000-000000000503": set(),
+        }
         self._lock = Lock()
 
     def list_children(self, parent_id: str | None) -> list[DirectoryRecord]:
@@ -253,11 +374,92 @@ class FixtureDirectory:
         )
 
     def list_users(self, scopes: set[str]) -> list[DirectoryRecord]:
+        return self._in_scope("user", scopes)
+
+    def list_computers(self, scopes: set[str]) -> list[DirectoryRecord]:
+        return self._in_scope("computer", scopes)
+
+    def list_groups(self, scopes: set[str]) -> list[DirectoryRecord]:
+        return self._in_scope("group", scopes)
+
+    def _in_scope(self, object_type: str, scopes: set[str]) -> list[DirectoryRecord]:
         return [
             record
             for record in self._records.values()
-            if record.object_type == "user" and record.scope is not None and record.scope in scopes
+            if record.object_type == object_type
+            and record.scope is not None
+            and record.scope in scopes
         ]
+
+    def search(
+        self, scopes: set[str], query: str, object_type: SearchType | None, limit: int
+    ) -> list[DirectoryRecord]:
+        needle = query.strip().lower()
+        types = (object_type,) if object_type else ("user", "computer", "group")
+        matches = [
+            record
+            for record in self._records.values()
+            if record.object_type in types
+            and record.scope is not None
+            and record.scope in scopes
+            and (
+                needle in record.name.lower()
+                or needle in (record.sam_account_name or "").lower()
+            )
+        ]
+        return sorted(matches, key=lambda record: record.name.lower())[:limit]
+
+    def groups_of(self, record: DirectoryRecord) -> list[DirectoryRecord]:
+        return sorted(
+            (
+                self._records[group_id]
+                for group_id, members in self._members.items()
+                if record.id in members
+            ),
+            key=lambda group: group.name.lower(),
+        )
+
+    def add_member(self, group: DirectoryRecord, member: DirectoryRecord) -> bool:
+        self._require_group(group)
+        with self._lock:
+            members = self._members.setdefault(group.id, set())
+            if member.id in members:
+                return False
+            members.add(member.id)
+            return True
+
+    def remove_member(self, group: DirectoryRecord, member: DirectoryRecord) -> bool:
+        self._require_group(group)
+        with self._lock:
+            members = self._members.setdefault(group.id, set())
+            if member.id not in members:
+                return False
+            members.discard(member.id)
+            return True
+
+    def create_user(self, parent: DirectoryRecord, spec: NewUser, password: str) -> DirectoryRecord:
+        if parent.object_type != "ou":
+            raise TargetNotFound("Destination is not an organizational unit")
+        check_password_policy(password)
+        with self._lock:
+            for record in self._records.values():
+                if (record.sam_account_name or "").lower() == spec.sam_account_name.lower():
+                    raise ObjectExists("An account with that logon name already exists")
+                if record.parent_id == parent.id and record.name.lower() == spec.display_name.lower():
+                    raise ObjectExists("An object with that name already exists in the OU")
+            record = DirectoryRecord(
+                id=str(uuid4()),
+                parent_id=parent.id,
+                object_type="user",
+                name=spec.display_name,
+                distinguished_name=f"CN={spec.display_name},{parent.distinguished_name}",
+                scope=parent.scope,
+                account_locked=False,
+                enabled=spec.enabled,
+                sam_account_name=spec.sam_account_name,
+            )
+            self._records[record.id] = record
+            return record
 
     def reset_password(self, record: DirectoryRecord, new_password: str) -> None:
         self._require_user(record)
@@ -276,7 +478,7 @@ class FixtureDirectory:
             return True
 
     def disable(self, record: DirectoryRecord) -> bool:
-        self._require_user(record)
+        self._require_account(record)
         with self._lock:
             current = self._records[record.id]
             if not current.enabled:
@@ -285,7 +487,7 @@ class FixtureDirectory:
             return True
 
     def enable(self, record: DirectoryRecord) -> bool:
-        self._require_user(record)
+        self._require_account(record)
         with self._lock:
             current = self._records[record.id]
             if current.enabled:
@@ -294,7 +496,7 @@ class FixtureDirectory:
             return True
 
     def move(self, record: DirectoryRecord, destination_dn: str) -> DirectoryRecord:
-        self._require_user(record)
+        self._require_account(record)
         with self._lock:
             destination = next(
                 (
@@ -315,41 +517,148 @@ class FixtureDirectory:
             self._records[record.id] = moved
             return moved
 
+    def force_password_change(self, record: DirectoryRecord) -> None:
+        self._require_user(record)
+        with self._lock:
+            current = self._records[record.id]
+            self._records[record.id] = replace(current, must_change_password=True)
+
+    def set_expiration(
+        self, record: DirectoryRecord, expires_at: datetime | None
+    ) -> DirectoryRecord:
+        self._require_user(record)
+        with self._lock:
+            current = self._records[record.id]
+            updated = replace(current, account_expires_at=expires_at)
+            self._records[record.id] = updated
+            return updated
+
+    def update_user_profile(
+        self,
+        record: DirectoryRecord,
+        *,
+        title: str | None = None,
+        department: str | None = None,
+        telephone_number: str | None = None,
+        allowed_workstations: str | None = None,
+    ) -> DirectoryRecord:
+        self._require_user(record)
+        with self._lock:
+            current = self._records[record.id]
+            updated = replace(
+                current,
+                title=title,
+                department=department,
+                telephone_number=telephone_number,
+                allowed_workstations=allowed_workstations,
+            )
+            self._records[record.id] = updated
+            return updated
+
+    def members_of(self, group: DirectoryRecord) -> list[DirectoryRecord]:
+        self._require_group(group)
+        member_ids = self._members.get(group.id, set())
+        return sorted(
+            (self._records[mid] for mid in member_ids if mid in self._records),
+            key=lambda item: item.name.lower(),
+        )
+
+    def create_ou(self, parent: DirectoryRecord, name: str) -> DirectoryRecord:
+        if parent.object_type != "ou":
+            raise TargetNotFound("Parent is not an organizational unit")
+        cleaned = name.strip()
+        with self._lock:
+            for item in self._records.values():
+                if item.parent_id == parent.id and item.name.lower() == cleaned.lower():
+                    raise ObjectExists("An object with that name already exists in the OU")
+            record = DirectoryRecord(
+                id=str(uuid4()),
+                parent_id=parent.id,
+                object_type="ou",
+                name=cleaned,
+                distinguished_name=f"OU={cleaned},{parent.distinguished_name}",
+                scope=parent.scope,
+            )
+            self._records[record.id] = record
+            return record
+
+    def delete_ou(self, record: DirectoryRecord) -> None:
+        if record.object_type != "ou":
+            raise TargetNotFound("Directory object is not an organizational unit")
+        with self._lock:
+            if any(item.parent_id == record.id for item in self._records.values()):
+                raise DirectoryError("Organizational unit is not empty")
+            self._records.pop(record.id, None)
+
+    def create_group(self, parent: DirectoryRecord, name: str) -> DirectoryRecord:
+        if parent.object_type != "ou":
+            raise TargetNotFound("Destination is not an organizational unit")
+        cleaned = name.strip()
+        with self._lock:
+            for item in self._records.values():
+                if item.object_type == "group" and item.name.lower() == cleaned.lower():
+                    raise ObjectExists("A group with that name already exists")
+            record = DirectoryRecord(
+                id=str(uuid4()),
+                parent_id=parent.id,
+                object_type="group",
+                name=cleaned,
+                distinguished_name=f"CN={cleaned},{parent.distinguished_name}",
+                scope=parent.scope,
+                sam_account_name=cleaned,
+            )
+            self._records[record.id] = record
+            self._members[record.id] = set()
+            return record
+
+    def delete_group(self, record: DirectoryRecord) -> None:
+        self._require_group(record)
+        with self._lock:
+            self._records.pop(record.id, None)
+            self._members.pop(record.id, None)
+
+    def get_laps_password(self, record: DirectoryRecord) -> LapsPassword:
+        if record.object_type != "computer":
+            raise TargetNotFound("Directory object is not a computer account")
+        return LapsPassword(
+            computer_id=record.id,
+            computer_name=record.name,
+            account_name="Administrator",
+            password=f"Laps-{record.name[-2:]}-9xK!4mQ2",
+            expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        )
+
     @staticmethod
     def _require_user(record: DirectoryRecord) -> None:
         if record.object_type != "user":
             raise TargetNotFound("Directory object is not a user account")
 
+    @staticmethod
+    def _require_account(record: DirectoryRecord) -> None:
+        if record.object_type not in ACCOUNT_TYPES:
+            raise TargetNotFound("Directory object is not a user or computer account")
+
+    @staticmethod
+    def _require_group(record: DirectoryRecord) -> None:
+        if record.object_type != "group":
+            raise TargetNotFound("Directory object is not a group")
+
+
+_UNAVAILABLE = "Active Directory integration is not configured"
+
 
 class DisabledDirectory:
-    """Stands in for LDAPS until the lab transport gate passes."""
+    """Stands in for LDAPS until the lab transport gate passes.
 
-    def list_children(self, parent_id: str | None) -> list[DirectoryRecord]:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
+    Every call fails the same way, so the API answers 503 instead of
+    pretending an empty directory exists.
+    """
 
-    def get(self, object_id: str) -> DirectoryRecord:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
+    def __getattr__(self, name: str):
+        def unavailable(*_args, **_kwargs):
+            raise DirectoryUnavailable(_UNAVAILABLE)
 
-    def summary(self, scopes: set[str]) -> DirectoryCounts:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
-
-    def list_users(self, scopes: set[str]) -> list[DirectoryRecord]:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
-
-    def reset_password(self, record: DirectoryRecord, new_password: str) -> None:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
-
-    def unlock(self, record: DirectoryRecord) -> bool:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
-
-    def disable(self, record: DirectoryRecord) -> bool:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
-
-    def enable(self, record: DirectoryRecord) -> bool:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
-
-    def move(self, record: DirectoryRecord, destination_dn: str) -> DirectoryRecord:
-        raise DirectoryUnavailable("Active Directory integration is not configured")
+        return unavailable
 
 
 @lru_cache
