@@ -10,7 +10,9 @@ import {
   type NetworkDevice,
   type NetworkInterface,
   type ProbeView,
+  type TopologyGraph,
 } from "../api";
+import { PageGuide } from "../components/PageGuide";
 
 function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
@@ -36,6 +38,7 @@ export function InfrastructureView({
   const [busy, setBusy] = useState(false);
 
   // LAN Scanner
+  const [topology, setTopology] = useState<TopologyGraph | null>(null);
   const [cidr, setCidr] = useState("192.168.10.0/28");
   const [scanSite, setScanSite] = useState(defaultSite);
   const [scanResult, setScanResult] = useState<LanScanResult | null>(null);
@@ -73,12 +76,13 @@ export function InfrastructureView({
   });
 
   const loadAll = useCallback(async () => {
-    const [p, b, d, dns, dhcp] = await Promise.all([
+    const [p, b, d, dns, dhcp, topo] = await Promise.all([
       api.latencyProbes().catch(() => []),
       api.bounceRequests().catch(() => []),
       api.devices().catch(() => ({ items: [] })),
       api.dnsRecords().catch(() => []),
       api.dhcpLeases().catch(() => []),
+      api.topology().catch(() => null),
     ]);
     setProbes(p);
     setBounces(b);
@@ -86,6 +90,7 @@ export function InfrastructureView({
     setSelectedDeviceId((cur) => cur || d.items[0]?.id || "");
     setDnsRecords(dns);
     setLeases(dhcp);
+    setTopology(topo);
   }, []);
 
   useEffect(() => {
@@ -195,6 +200,67 @@ export function InfrastructureView({
           </p>
         </div>
       </div>
+
+      <PageGuide
+        title="Infrastructure"
+        summary="Discover rogue devices on your LAN, test DC/file-server latency, approve switch port bounces, and manage DNS/DHCP."
+        steps={[
+          { label: "LAN Scanner", detail: "Enter a local /24 (or smaller) CIDR subnet and click Scan LAN to spot unmanaged/rogue devices." },
+          { label: "SMB & LDAP Probes", detail: "Measure real handshake latency to Domain Controllers (636) or File Servers (445)." },
+          { label: "Port Bounce", detail: "Request a shut/no-shut on access-classified ports only; a second operator must approve." },
+          { label: "DNS & DHCP", detail: "Add internal DNS A/CNAME/PTR records and reserve static IP↔MAC DHCP leases." },
+        ]}
+      />
+
+      {topology && topology.nodes.length > 0 && (
+        <section className="panel" aria-labelledby="topo-title" style={{ marginBottom: 18 }}>
+          <div className="panel-head">
+            <h2 className="panel-title" id="topo-title">
+              Live network topology map
+            </h2>
+            <span className="chip">{topology.nodes.length} nodes</span>
+          </div>
+          <div className="panel-body">
+            {(["gateway", "switch", "dc", "server", "department"] as const).map((tier) => {
+              const items = topology.nodes.filter((n) => n.kind === tier);
+              if (items.length === 0) return null;
+              return (
+                <div key={tier} style={{ marginBottom: 12 }}>
+                  <div className="node-kind" style={{ marginBottom: 6 }}>
+                    {tier === "dc" ? "Domain Controllers" : `${tier}s`}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    {items.map((node) => (
+                      <div
+                        key={node.id}
+                        className="control-btn"
+                        style={{ minWidth: 165, cursor: "default" }}
+                      >
+                        <div style={{ display: "flex", gap: 6, alignItems: "center", width: "100%" }}>
+                          <strong>{node.label}</strong>
+                          <span className="spacer" />
+                          <span
+                            className={
+                              node.status === "online"
+                                ? "chip ok"
+                                : node.status === "offline"
+                                  ? "chip crit"
+                                  : "chip warn"
+                            }
+                          >
+                            {node.count > 1 ? `${node.count}` : node.status}
+                          </span>
+                        </div>
+                        <small>{node.ip ?? node.detail ?? ""}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="grid">
         {/* LAN Subnet Scanner */}

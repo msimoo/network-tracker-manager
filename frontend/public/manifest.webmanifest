@@ -1,0 +1,17 @@
+{
+  "name": "AD-NMS Hospital IT Controller",
+  "short_name": "AD-NMS",
+  "description": "Active Directory, Network, Switch Ports, Helpdesk & QR Asset Controller",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1117",
+  "theme_color": "#0e7490",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

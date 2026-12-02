@@ -8,6 +8,7 @@ import {
   type SamplePoint,
   type SnmpCredential,
 } from "../api";
+import { PageGuide } from "../components/PageGuide";
 import { TrafficChart } from "../components/TrafficChart";
 
 function describe(error: unknown) {
@@ -299,6 +300,16 @@ export function NetworkView({
           )}
         </div>
       </div>
+
+      <PageGuide
+        title="Telemetry"
+        summary="Monitor switch ports, 64-bit bandwidth charts, SNMPv3 credentials, and port classifications."
+        steps={[
+          { label: "Enroll switches & credentials", detail: "Create encrypted SNMPv3 authPriv profiles under Credentials, then Add device." },
+          { label: "Classify every port", detail: "Mark ports as access, uplink, server, or hypervisor — only access ports are ever eligible for bouncing." },
+          { label: "Inspect traffic", detail: "Click any port to view its live Mbps throughput chart and export samples to CSV." },
+        ]}
+      />
 
       {managingCredentials && canConfigure && (
         <section className="panel" aria-labelledby="credentials-title" style={{ marginBottom: 18 }}>

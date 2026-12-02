@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     ad_ldap_host: str | None = None
     ad_ldap_port: int = Field(default=636, ge=1, le=65535)
     ad_ldap_start_tls: bool = False
+    ad_ldap_allow_insecure_lan: bool = False
     ad_ldap_ca_bundle: str | None = None
     ad_ldap_bind_dn: str | None = None
     ad_ldap_bind_password: SecretStr | None = None
@@ -96,6 +97,11 @@ class Settings(BaseSettings):
     # New accounts may only be created in OUs inside the caller's scope;
     # this is the UPN suffix they receive.
     ad_upn_suffix: str | None = None
+    # Direct AD username/password sign-in over LDAPS. Maps AD group CNs (or DNs)
+    # to application roles and scopes; falls back to oidc_role_map / oidc_scope_map.
+    ad_login_enabled: bool = False
+    ad_login_role_map: dict[str, str] = Field(default_factory=dict)
+    ad_login_scope_map: dict[str, list[str]] = Field(default_factory=dict)
     snmp_enabled: bool = False
     snmp_username: str | None = None
     snmp_auth_protocol: str = "sha"
@@ -156,7 +162,11 @@ class Settings(BaseSettings):
         return self
 
     def _require_ldap_settings(self) -> None:
-        """Refuse a half-configured directory: TLS settings are not optional."""
+        """Refuse a half-configured directory: TLS settings are not optional unless explicitly opted in for LAN."""
+        if self.ad_ldap_allow_insecure_lan:
+            if not self.ad_ldap_root_dn:
+                raise ValueError("LAN LDAP is enabled but missing: ADNMS_AD_LDAP_ROOT_DN")
+            return
         missing = [
             name
             for name, value in (

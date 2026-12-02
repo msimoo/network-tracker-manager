@@ -41,6 +41,10 @@ celery_app.conf.update(
             "task": "alerts.sweep",
             "schedule": 300.0,
         },
+        "sweep-endpoint-health": {
+            "task": "endpoints.sweep_health",
+            "schedule": 300.0,
+        },
     },
 )
 
@@ -115,6 +119,38 @@ def sweep_alerts() -> dict[str, int]:
         result = sweep(session)
         session.commit()
     return result
+
+
+@celery_app.task(name="endpoints.sweep_health")
+def sweep_endpoint_health() -> dict[str, int]:
+    """Periodic TCP reachability sweep across all enrolled endpoints."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone
+    from app.models import Endpoint
+    from app.winrm_client import probe_host_tcp
+
+    with SessionLocal() as session:
+        targets = [(ep.id, ep.ip_address or ep.hostname) for ep in session.query(Endpoint).all()]
+    if not targets:
+        return {"probed": 0, "online": 0, "offline": 0}
+    with ThreadPoolExecutor(max_workers=min(32, len(targets))) as pool:
+        results = list(pool.map(lambda p: (p[0], probe_host_tcp(p[1], timeout=0.4)), targets))
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    online = offline = 0
+    with SessionLocal() as session:
+        for eid, reachable in results:
+            ep = session.get(Endpoint, eid)
+            if ep is None:
+                continue
+            ep.online = reachable
+            ep.last_probe_at = now
+            if reachable:
+                ep.last_seen_at = now
+                online += 1
+            else:
+                offline += 1
+        session.commit()
+    return {"probed": len(results), "online": online, "offline": offline}
 
 
 @celery_app.task(name="plans.execute")

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type AuditEvent } from "../api";
+import { PageGuide } from "../components/PageGuide";
 
 function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
@@ -50,6 +51,15 @@ export function ActivityView() {
           </a>
         </div>
       </div>
+
+      <PageGuide
+        title="Activity"
+        summary="Immutable append-only audit trail of every privileged action across AD, PCs, switches, and security policies."
+        steps={[
+          { label: "Trace who did what", detail: "Every password reset, LAPS read, PC restart, quarantine, or DNS change is logged with actor and outcome." },
+          { label: "Export for compliance", detail: "Click Export CSV to download a spreadsheet-safe audit log, or configure Syslog forwarding in .env." },
+        ]}
+      />
 
       <section className="panel" aria-labelledby="activity-feed-title">
         <div className="panel-head">

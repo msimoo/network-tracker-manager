@@ -10,7 +10,9 @@ os.environ["ADNMS_FIXTURE_MODE"] = "true"
 os.environ["ADNMS_SNMP_ENABLED"] = "false"
 os.environ["ADNMS_WINRM_ENABLED"] = "false"
 os.environ["ADNMS_AD_BULK_DISABLE_ENABLED"] = "false"
-os.environ.pop("ADNMS_AD_LDAP_HOST", None)
+os.environ["ADNMS_AD_LDAP_HOST"] = ""
+os.environ["ADNMS_AD_LOGIN_ENABLED"] = "false"
+os.environ["ADNMS_AD_LDAP_ALLOW_INSECURE_LAN"] = "false"
 # Never let the test suite reach the developer's real database through the
 # owner-role connection.
 os.environ.pop("ADNMS_MAINTENANCE_DATABASE_URL", None)

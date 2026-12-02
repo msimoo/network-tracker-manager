@@ -774,3 +774,290 @@ def set_firewall_quarantine(host: str, isolate: bool) -> str:
             "'Host quarantine lifted'"
         )
     return _run_ps(host, script, error_message="Quarantine rule update failed").strip()
+
+
+# -- Next-Tier Controls: Defender, Tasks, Startup, Cleanup, Power, Hardware, Staging, Kerberos --
+
+TASK_NAME_RE = re.compile(r"^[A-Za-z0-9 ._\\-]{1,128}$")
+SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+USB_HWID_RE = re.compile(r"^[A-Za-z0-9_\\&.-]{4,128}$")
+
+SCHEDULED_TASKS_SCRIPT = r"""
+$ErrorActionPreference = "Stop"
+$tasks = Get-ScheduledTask | Select-Object -First 80 | ForEach-Object {
+    [pscustomobject]@{
+        name  = [string]$_.TaskName
+        path  = [string]$_.TaskPath
+        state = [string]$_.State
+    }
+}
+[pscustomobject]@{ tasks = @($tasks) } | ConvertTo-Json -Depth 3 -Compress
+"""
+
+STARTUP_ITEMS_SCRIPT = r"""
+$ErrorActionPreference = "SilentlyContinue"
+$items = @()
+foreach ($path in @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run")) {
+    $props = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue
+    if ($props) {
+        $props.PSObject.Properties | Where-Object { $_.Name -notlike "PS*" } | ForEach-Object {
+            $items += [pscustomobject]@{
+                name     = [string]$_.Name
+                command  = [string]$_.Value
+                location = [string]$path
+            }
+        }
+    }
+}
+[pscustomobject]@{ items = @($items) } | ConvertTo-Json -Depth 3 -Compress
+"""
+
+HARDWARE_SCRIPT = r"""
+$ErrorActionPreference = "SilentlyContinue"
+$bios = Get-CimInstance Win32_BIOS
+$cs = Get-CimInstance Win32_ComputerSystem
+$disks = Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
+    [pscustomobject]@{
+        friendly_name = [string]$_.FriendlyName
+        media_type    = [string]$_.MediaType
+        health_status = [string]$_.HealthStatus
+        size_gb       = [math]::Round($_.Size / 1GB, 1)
+    }
+}
+[pscustomobject]@{
+    manufacturer  = [string]$cs.Manufacturer
+    model         = [string]$cs.Model
+    serial_number = [string]$bios.SerialNumber
+    bios_version  = [string]$bios.SMBIOSBIOSVersion
+    ram_gb        = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
+    disks         = @($disks)
+} | ConvertTo-Json -Depth 4 -Compress
+"""
+
+DEFENDER_STATUS_SCRIPT = r"""
+$ErrorActionPreference = "Stop"
+$st = Get-MpComputerStatus
+[pscustomobject]@{
+    realtime_enabled    = [bool]$st.RealTimeProtectionEnabled
+    av_enabled          = [bool]$st.AntivirusEnabled
+    signature_age_days  = [int]$st.AntivirusSignatureAge
+    signature_version   = [string]$st.AntivirusSignatureVersion
+    quick_scan_age_days = [int]$st.QuickScanAge
+} | ConvertTo-Json -Depth 2 -Compress
+"""
+
+
+@dataclass(frozen=True)
+class ScheduledTaskInfo:
+    name: str
+    path: str
+    state: str
+
+
+@dataclass(frozen=True)
+class StartupItemInfo:
+    name: str
+    command: str
+    location: str
+
+
+@dataclass(frozen=True)
+class HardwareInfo:
+    manufacturer: str | None
+    model: str | None
+    serial_number: str | None
+    bios_version: str | None
+    ram_gb: float | None
+    disks: list[dict[str, object]]
+
+
+def klist_purge(host: str) -> str:
+    script = "$ErrorActionPreference = 'Stop'; & klist.exe purge -li 0x3e7 | Out-String; 'Kerberos tickets purged'"
+    return _run_ps(host, script, error_message="Kerberos ticket purge failed").strip()[:1000]
+
+
+def get_defender_status(host: str) -> str:
+    raw = _run_ps(host, DEFENDER_STATUS_SCRIPT, error_message="Defender status query failed")
+    doc = _parse_json_object(raw, "Defender status")
+    rt = "ON" if doc.get("realtime_enabled") else "OFF"
+    age = doc.get("signature_age_days", "?")
+    ver = doc.get("signature_version", "?")
+    return f"RealTime={rt} · Sig={ver} ({age}d old)"
+
+
+def run_defender_scan(host: str, scan_type: Literal["QuickScan", "FullScan"] = "QuickScan") -> str:
+    if scan_type not in ("QuickScan", "FullScan"):
+        raise ValueError("scan_type must be QuickScan or FullScan")
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "Update-MpSignature -ErrorAction SilentlyContinue; "
+        f"Start-MpScan -ScanType {scan_type}; "
+        f"'Defender {scan_type} completed'"
+    )
+    return _run_ps(host, script, error_message=f"Defender {scan_type} failed").strip()
+
+
+def list_scheduled_tasks(host: str) -> list[ScheduledTaskInfo]:
+    raw = _run_ps(host, SCHEDULED_TASKS_SCRIPT, error_message="Scheduled tasks query failed")
+    doc = _parse_json_object(raw, "Scheduled tasks")
+    entries = doc.get("tasks") or []
+    if isinstance(entries, dict):
+        entries = [entries]
+    return [
+        ScheduledTaskInfo(
+            name=_text(t.get("name")) or "",
+            path=_text(t.get("path")) or "\\",
+            state=_text(t.get("state")) or "Unknown",
+        )
+        for t in entries
+        if isinstance(t, dict) and _text(t.get("name"))
+    ]
+
+
+def control_scheduled_task(
+    host: str, task_name: str, action: Literal["run", "enable", "disable"]
+) -> str:
+    cleaned = task_name.strip()
+    if not TASK_NAME_RE.match(cleaned):
+        raise ValueError("Invalid scheduled task name")
+    cmdlet = {
+        "run": "Start-ScheduledTask",
+        "enable": "Enable-ScheduledTask",
+        "disable": "Disable-ScheduledTask",
+    }[action]
+    encoded = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        f"$t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')); "
+        f"{cmdlet} -TaskName $t; \"task $t {action} ok\""
+    )
+    return _run_ps(host, script, error_message=f"Scheduled task {action} failed").strip()
+
+
+def list_startup_items(host: str) -> list[StartupItemInfo]:
+    raw = _run_ps(host, STARTUP_ITEMS_SCRIPT, error_message="Startup items query failed")
+    doc = _parse_json_object(raw, "Startup items")
+    entries = doc.get("items") or []
+    if isinstance(entries, dict):
+        entries = [entries]
+    return [
+        StartupItemInfo(
+            name=_text(item.get("name")) or "",
+            command=_text(item.get("command")) or "",
+            location=_text(item.get("location")) or "",
+        )
+        for item in entries
+        if isinstance(item, dict) and _text(item.get("name"))
+    ]
+
+
+def disable_startup_item(host: str, name: str, location: str) -> str:
+    allowed_paths = {
+        r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+    }
+    if location not in allowed_paths:
+        raise ValueError("Location must be a standard Windows Run registry key")
+    cleaned = name.strip()
+    if not cleaned or len(cleaned) > 128:
+        raise ValueError("Invalid startup item name")
+    encoded = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        f"$n = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')); "
+        f"Remove-ItemProperty -Path '{location}' -Name $n; \"removed startup entry $n\""
+    )
+    return _run_ps(host, script, error_message="Startup item removal failed").strip()
+
+
+def run_disk_cleanup(host: str) -> str:
+    script = (
+        "$ErrorActionPreference = 'SilentlyContinue'; "
+        "$before = (Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\").FreeSpace; "
+        "Remove-Item -Path 'C:\\Windows\\Temp\\*' -Recurse -Force -ErrorAction SilentlyContinue; "
+        "Remove-Item -Path 'C:\\Windows\\SoftwareDistribution\\Download\\*' -Recurse -Force -ErrorAction SilentlyContinue; "
+        "$after = (Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\").FreeSpace; "
+        "$freed = [math]::Max(0, [math]::Round(($after - $before) / 1MB, 1)); "
+        "\"disk cleanup complete (freed $freed MB)\""
+    )
+    return _run_ps(host, script, error_message="Disk cleanup failed").strip()
+
+
+def set_power_plan(
+    host: str,
+    mode: Literal["balanced", "high_performance", "power_saver", "prevent_sleep", "sleep_now"],
+) -> str:
+    commands = {
+        "balanced": "& powercfg /setactive SCHEME_BALANCED; 'Power plan: Balanced'",
+        "high_performance": "& powercfg /setactive SCHEME_MIN; 'Power plan: High Performance'",
+        "power_saver": "& powercfg /setactive SCHEME_MAX; 'Power plan: Power Saver'",
+        "prevent_sleep": "& powercfg /change standby-timeout-ac 0; 'AC sleep disabled'",
+        "sleep_now": "& rundll32.exe powrprof.dll,SetSuspendState 0,1,0; 'Sleep triggered'",
+    }
+    if mode not in commands:
+        raise ValueError("Unsupported power plan mode")
+    return _run_ps(
+        host,
+        f"$ErrorActionPreference = 'Stop'; {commands[mode]}",
+        error_message="Power plan update failed",
+    ).strip()
+
+
+def collect_hardware_info(host: str) -> HardwareInfo:
+    raw = _run_ps(host, HARDWARE_SCRIPT, error_message="Hardware inventory query failed")
+    doc = _parse_json_object(raw, "Hardware inventory")
+    raw_disks = doc.get("disks") or []
+    if isinstance(raw_disks, dict):
+        raw_disks = [raw_disks]
+    disks = [d for d in raw_disks if isinstance(d, dict)]
+    return HardwareInfo(
+        manufacturer=_text(doc.get("manufacturer")),
+        model=_text(doc.get("model")),
+        serial_number=_text(doc.get("serial_number")),
+        bios_version=_text(doc.get("bios_version")),
+        ram_gb=_float_or_none(doc.get("ram_gb")),
+        disks=disks,
+    )
+
+
+def push_staged_file(host: str, filename: str, content_b64: str) -> str:
+    cleaned = filename.strip()
+    if not SAFE_FILENAME_RE.match(cleaned):
+        raise ValueError("Filename must be 1-80 safe characters (letters, digits, ., _, -)")
+    raw_bytes = base64.b64decode(content_b64.encode("ascii"), validate=True)
+    if len(raw_bytes) > 256 * 1024:
+        raise ValueError("Staged file exceeds 256 KB limit")
+    re_encoded = base64.b64encode(raw_bytes).decode("ascii")
+    name_b64 = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "New-Item -Path 'C:\\IT-Stage' -ItemType Directory -Force | Out-Null; "
+        f"$fn = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{name_b64}')); "
+        f"$bytes = [Convert]::FromBase64String('{re_encoded}'); "
+        "[IO.File]::WriteAllBytes((Join-Path 'C:\\IT-Stage' $fn), $bytes); "
+        "\"staged C:\\IT-Stage\\$fn ($($bytes.Length) bytes)\""
+    )
+    return _run_ps(host, script, error_message="Remote file staging failed").strip()
+
+
+def apply_usb_whitelist(host: str, device_ids: list[str]) -> str:
+    for dev_id in device_ids:
+        if not USB_HWID_RE.match(dev_id.strip()):
+            raise ValueError(f"Invalid USB hardware ID: {dev_id}")
+    encoded = base64.b64encode("\n".join(device_ids).encode("utf-8")).decode("ascii")
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$base = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeviceInstall\\Restrictions'; "
+        "New-Item -Path $base -Force | Out-Null; "
+        "New-Item -Path \"$base\\AllowDeviceIDs\" -Force | Out-Null; "
+        "Set-ItemProperty -Path $base -Name 'DenyRemovableDevices' -Value 1 -Type DWord; "
+        "Set-ItemProperty -Path $base -Name 'AllowDeviceIDs' -Value 1 -Type DWord; "
+        f"$ids = ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')) -split \"`n\") | Where-Object {{ $_ }}; "
+        "$i = 1; foreach ($id in $ids) { Set-ItemProperty -Path \"$base\\AllowDeviceIDs\" -Name ([string]$i) -Value $id; $i++ }; "
+        "\"applied USB whitelist ($($ids.Count) approved device(s))\""
+    )
+    return _run_ps(host, script, error_message="USB whitelist policy failed").strip()
+
+
+def run_allowlisted_script(host: str, script_body: str) -> str:
+    return _run_ps(host, script_body, error_message="Runbook execution failed on target").strip()[:2000]

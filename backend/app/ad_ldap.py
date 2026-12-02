@@ -205,19 +205,28 @@ class LdapDirectory:
 
     def _connect(self) -> LdapConnection:
         settings = self._settings
-        tls = Tls(
-            validate=ssl.CERT_REQUIRED,
-            ca_certs_file=settings.ad_ldap_ca_bundle,
-            version=ssl.PROTOCOL_TLS_CLIENT,
-        )
-        server = Server(
-            settings.ad_ldap_host,
-            port=settings.ad_ldap_port,
-            use_ssl=not settings.ad_ldap_start_tls,
-            tls=tls,
-            connect_timeout=settings.ad_ldap_timeout_seconds,
-            get_info=NONE,
-        )
+        if settings.ad_ldap_allow_insecure_lan:
+            server = Server(
+                settings.ad_ldap_host,
+                port=settings.ad_ldap_port,
+                use_ssl=False,
+                connect_timeout=settings.ad_ldap_timeout_seconds,
+                get_info=NONE,
+            )
+        else:
+            tls = Tls(
+                validate=ssl.CERT_REQUIRED,
+                ca_certs_file=settings.ad_ldap_ca_bundle,
+                version=ssl.PROTOCOL_TLS_CLIENT,
+            )
+            server = Server(
+                settings.ad_ldap_host,
+                port=settings.ad_ldap_port,
+                use_ssl=not settings.ad_ldap_start_tls,
+                tls=tls,
+                connect_timeout=settings.ad_ldap_timeout_seconds,
+                get_info=NONE,
+            )
         try:
             connection = Connection(
                 server,
@@ -227,7 +236,7 @@ class LdapDirectory:
                 receive_timeout=settings.ad_ldap_timeout_seconds,
                 raise_exceptions=True,
             )
-            if settings.ad_ldap_start_tls:
+            if settings.ad_ldap_start_tls and not settings.ad_ldap_allow_insecure_lan:
                 connection.open()
                 connection.start_tls()
                 connection.bind()

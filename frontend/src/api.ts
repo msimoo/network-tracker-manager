@@ -136,6 +136,7 @@ export type EndpointSummary = {
 export type EndpointActionName =
   | "probe"
   | "gpupdate"
+  | "klist_purge"
   | "message"
   | "map_printer"
   | "service_control"
@@ -144,6 +145,12 @@ export type EndpointActionName =
   | "software_uninstall"
   | "windows_update"
   | "bitlocker_status"
+  | "defender_status"
+  | "defender_scan"
+  | "scheduled_task_control"
+  | "disable_startup_item"
+  | "disk_cleanup"
+  | "power_plan"
   | "network_repair"
   | "lock_screen"
   | "restart"
@@ -153,9 +160,192 @@ export type EndpointActionName =
   | "rename"
   | "local_admin"
   | "usb_storage"
+  | "usb_whitelist_apply"
   | "toggle_rdp"
   | "quarantine"
-  | "unquarantine";
+  | "unquarantine"
+  | "push_file";
+
+export type ScheduledTaskView = { name: string; path: string; state: string };
+export type StartupItemView = { name: string; command: string; location: string };
+export type HardwareView = {
+  manufacturer: string | null;
+  model: string | null;
+  serial_number: string | null;
+  bios_version: string | null;
+  ram_gb: number | null;
+  disks: { friendly_name?: string; media_type?: string; health_status?: string; size_gb?: number }[];
+};
+export type GpoLinkView = {
+  id: string;
+  gpo_id: string;
+  ou_id: string;
+  ou_name: string;
+  enabled: boolean;
+  enforced: boolean;
+  link_order: number;
+};
+export type GpoPolicyView = {
+  id: string;
+  name: string;
+  description: string | null;
+  status: string;
+  created_by: string;
+  created_at: string;
+  links: GpoLinkView[];
+};
+export type DcHealthReport = {
+  mode: string;
+  dc_host: string;
+  ldaps_ok: boolean;
+  ldaps_latency_ms: number | null;
+  replication_status: string;
+  sysvol_status: string;
+  dns_status: string;
+  ntp_drift_ms: number;
+  fsmo_roles: Record<string, string>;
+  checked_at: string;
+};
+export type RunbookView = {
+  id: string;
+  name: string;
+  description: string;
+  script_body: string;
+  requires_power: boolean;
+  created_by: string;
+  created_at: string;
+};
+export type JitGrantView = {
+  id: string;
+  endpoint_id: string;
+  site: string;
+  account: string;
+  reason: string;
+  granted_by: string;
+  state: string;
+  expires_at: string;
+  revoked_at: string | null;
+};
+export type BlacklistView = {
+  id: string;
+  pattern: string;
+  reason: string;
+  severity: string;
+  created_by: string;
+};
+export type BlacklistViolation = {
+  endpoint_id: string;
+  hostname: string;
+  site: string;
+  software_name: string;
+  version: string | null;
+  matched_pattern: string;
+  severity: string;
+  reason: string;
+};
+export type UsbWhitelistView = {
+  id: string;
+  device_id: string;
+  label: string;
+  created_by: string;
+};
+export type ThreatSignal = {
+  code: string;
+  severity: "info" | "warning" | "critical";
+  title: string;
+  detail: string;
+  count: number;
+};
+
+export type TopologyNode = {
+  id: string;
+  label: string;
+  kind: "gateway" | "switch" | "dc" | "server" | "department";
+  ip: string | null;
+  status: "online" | "offline" | "warning";
+  count: number;
+  detail: string | null;
+};
+
+export type TopologyGraph = {
+  nodes: TopologyNode[];
+  edges: { source: string; target: string }[];
+};
+
+export type NotificationChannelView = {
+  id: string;
+  name: string;
+  channel_type: "telegram" | "teams" | "webhook" | "email";
+  target_masked: string;
+  min_severity: string;
+  enabled: boolean;
+  created_by: string;
+};
+
+export type TicketView = {
+  id: string;
+  title: string;
+  description: string | null;
+  department: string;
+  priority: string;
+  status: string;
+  requester_name: string;
+  assigned_to: string | null;
+  endpoint_id: string | null;
+  site: string;
+  created_by: string;
+  created_at: string;
+};
+
+export type AssetView = {
+  id: string;
+  asset_tag: string;
+  device_type: string;
+  hostname: string;
+  serial_number: string | null;
+  room_location: string | null;
+  department: string;
+  assigned_user: string | null;
+  warranty_expires_at: string | null;
+  site: string;
+  notes: string | null;
+};
+
+export type FirewallBlockView = {
+  id: string;
+  ip_address: string;
+  mac_address: string | null;
+  reason: string;
+  gateway_host: string;
+  site: string;
+  active: boolean;
+  blocked_by: string;
+  created_at: string;
+};
+
+export type SwitchBackupView = {
+  id: string;
+  device_id: string;
+  device_name: string;
+  site: string;
+  sha256: string;
+  captured_by: string;
+  captured_at: string;
+};
+
+export type CertView = {
+  id: string;
+  host: string;
+  port: number;
+  site: string;
+  subject: string | null;
+  issuer: string | null;
+  expires_at: string | null;
+  days_remaining: number | null;
+  status: string;
+  last_error: string | null;
+  checked_at: string | null;
+};
 
 export type ProcessView = {
   pid: number;
@@ -543,6 +733,18 @@ export const api = {
     }),
 
   signOut: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
+
+  adLogin: (username: string, password: string) =>
+    request<{ csrf_token: string; subject: string; display_name: string; role: string }>(
+      "/api/v1/auth/ad-login",
+      {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+      },
+    ),
+
+  locateUser: (q: string) =>
+    request<EndpointSummary[]>(`/api/v1/endpoints/locate-user?q=${encodeURIComponent(q)}`),
 
   listChildren: (parentId: string | null, cursor?: string | null) => {
     const params = new URLSearchParams();
@@ -1057,4 +1259,657 @@ export const api = {
 
   deleteDhcpLease: (id: string) =>
     request<void>(`/api/v1/network/dhcp-leases/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  // Next-tier: Deep workstation readers, GPO, DC Health, Security & Compliance
+  endpointScheduledTasks: (id: string) =>
+    request<ScheduledTaskView[]>(`/api/v1/endpoints/${encodeURIComponent(id)}/scheduled-tasks`),
+  endpointStartupItems: (id: string) =>
+    request<StartupItemView[]>(`/api/v1/endpoints/${encodeURIComponent(id)}/startup-items`),
+  endpointHardware: (id: string) =>
+    request<HardwareView>(`/api/v1/endpoints/${encodeURIComponent(id)}/hardware`),
+
+  dcHealth: () => request<DcHealthReport>("/api/v1/ad/dc-health"),
+  gpos: () => request<GpoPolicyView[]>("/api/v1/ad/gpos"),
+  createGpo: (name: string, description?: string) =>
+    request<GpoPolicyView>("/api/v1/ad/gpos", {
+      method: "POST",
+      body: JSON.stringify({ name, description: description || null }),
+    }),
+  deleteGpo: (id: string) =>
+    request<void>(`/api/v1/ad/gpos/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  linkGpo: (gpoId: string, ouId: string, enforced = false) =>
+    request<GpoLinkView>(`/api/v1/ad/gpos/${encodeURIComponent(gpoId)}/links`, {
+      method: "POST",
+      body: JSON.stringify({ ou_id: ouId, enabled: true, enforced }),
+    }),
+  updateGpoLink: (linkId: string, payload: { enabled?: boolean; enforced?: boolean }) =>
+    request<GpoLinkView>(`/api/v1/ad/gpos/links/${encodeURIComponent(linkId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteGpoLink: (linkId: string) =>
+    request<void>(`/api/v1/ad/gpos/links/${encodeURIComponent(linkId)}`, { method: "DELETE" }),
+
+  runbooks: () => request<RunbookView[]>("/api/v1/security/runbooks"),
+  createRunbook: (payload: {
+    name: string;
+    description: string;
+    script_body: string;
+    requires_power: boolean;
+  }) =>
+    request<RunbookView>("/api/v1/security/runbooks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteRunbook: (id: string) =>
+    request<void>(`/api/v1/security/runbooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  executeRunbook: (id: string, endpointIds: string[]) =>
+    request<{ succeeded: number; failed: number }>(
+      `/api/v1/security/runbooks/${encodeURIComponent(id)}/execute`,
+      { method: "POST", body: JSON.stringify({ endpoint_ids: endpointIds }) },
+    ),
+
+  jitGrants: () => request<JitGrantView[]>("/api/v1/security/jit-grants"),
+  createJitGrant: (payload: {
+    endpoint_id: string;
+    account: string;
+    reason: string;
+    duration_minutes: number;
+  }) =>
+    request<JitGrantView>("/api/v1/security/jit-grants", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  revokeJitGrant: (id: string) =>
+    request<JitGrantView>(`/api/v1/security/jit-grants/${encodeURIComponent(id)}/revoke`, {
+      method: "POST",
+    }),
+  sweepJitGrants: () =>
+    request<{ revoked: number; failed: number }>("/api/v1/security/jit-grants/sweep-expired", {
+      method: "POST",
+    }),
+
+  blacklist: () => request<BlacklistView[]>("/api/v1/security/blacklist"),
+  createBlacklistRule: (pattern: string, reason: string, severity: "warning" | "critical") =>
+    request<BlacklistView>("/api/v1/security/blacklist", {
+      method: "POST",
+      body: JSON.stringify({ pattern, reason, severity }),
+    }),
+  deleteBlacklistRule: (id: string) =>
+    request<void>(`/api/v1/security/blacklist/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  scanBlacklist: () =>
+    request<BlacklistViolation[]>("/api/v1/security/blacklist/scan", { method: "POST" }),
+
+  usbWhitelist: () => request<UsbWhitelistView[]>("/api/v1/security/usb-whitelist"),
+  addUsbWhitelist: (deviceId: string, label: string) =>
+    request<UsbWhitelistView>("/api/v1/security/usb-whitelist", {
+      method: "POST",
+      body: JSON.stringify({ device_id: deviceId, label }),
+    }),
+  deleteUsbWhitelist: (id: string) =>
+    request<void>(`/api/v1/security/usb-whitelist/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  threatSignals: () => request<ThreatSignal[]>("/api/v1/security/threat-signals"),
+
+  topology: () => request<TopologyGraph>("/api/v1/network/topology"),
+
+  sweepFleetHealth: () =>
+    request<{ probed: number; online: number; offline: number }>("/api/v1/endpoints/sweep-health", {
+      method: "POST",
+    }),
+
+  alertChannels: () => request<NotificationChannelView[]>("/api/v1/alerts/channels"),
+  createAlertChannel: (payload: {
+    name: string;
+    channel_type: "telegram" | "teams" | "webhook" | "email";
+    target: string;
+    min_severity: "info" | "warning" | "critical";
+  }) =>
+    request<NotificationChannelView>("/api/v1/alerts/channels", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteAlertChannel: (id: string) =>
+    request<void>(`/api/v1/alerts/channels/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testAlertChannel: (id: string) =>
+    request<{ channel_id: string; delivered: boolean; detail: string }>(
+      `/api/v1/alerts/channels/${encodeURIComponent(id)}/test`,
+      { method: "POST" },
+    ),
+
+  // Enterprise Ops: Tickets, Assets, Firewall, Switch Backups, Certs, Print Queue
+  tickets: () => request<TicketView[]>("/api/v1/ops/tickets"),
+  createTicket: (payload: {
+    title: string;
+    description?: string;
+    department: string;
+    priority: "low" | "normal" | "high" | "critical";
+    requester_name: string;
+    endpoint_id?: string | null;
+    site: string;
+  }) => request<TicketView>("/api/v1/ops/tickets", { method: "POST", body: JSON.stringify(payload) }),
+  updateTicket: (
+    id: string,
+    payload: { status?: "open" | "in_progress" | "resolved" | "closed"; assigned_to?: string },
+  ) =>
+    request<TicketView>(`/api/v1/ops/tickets/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  assets: () => request<AssetView[]>("/api/v1/ops/assets"),
+  createAsset: (payload: {
+    asset_tag: string;
+    device_type: "pc" | "server" | "switch" | "printer" | "ap";
+    hostname: string;
+    serial_number?: string | null;
+    room_location?: string | null;
+    department: string;
+    assigned_user?: string | null;
+    warranty_expires_at?: string | null;
+    site: string;
+  }) => request<AssetView>("/api/v1/ops/assets", { method: "POST", body: JSON.stringify(payload) }),
+  deleteAsset: (id: string) =>
+    request<void>(`/api/v1/ops/assets/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  firewallBlocks: () => request<FirewallBlockView[]>("/api/v1/ops/firewall-blocks"),
+  createFirewallBlock: (payload: {
+    ip_address: string;
+    mac_address?: string | null;
+    reason: string;
+    gateway_host: string;
+    site: string;
+  }) =>
+    request<FirewallBlockView>("/api/v1/ops/firewall-blocks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  unblockFirewall: (id: string) =>
+    request<FirewallBlockView>(`/api/v1/ops/firewall-blocks/${encodeURIComponent(id)}/unblock`, {
+      method: "POST",
+    }),
+
+  switchBackups: () => request<SwitchBackupView[]>("/api/v1/ops/switch-backups"),
+  createSwitchBackup: (deviceId: string, configText: string) =>
+    request<SwitchBackupView>("/api/v1/ops/switch-backups", {
+      method: "POST",
+      body: JSON.stringify({ device_id: deviceId, config_text: configText }),
+    }),
+  diffSwitchBackups: (deviceId: string) =>
+    request<{ changed: boolean; diff: string }>(
+      `/api/v1/ops/switch-backups/${encodeURIComponent(deviceId)}/diff`,
+    ),
+
+  purgePrintQueue: (endpointId: string) =>
+    request<{ detail: string }>(
+      `/api/v1/ops/print-queue/${encodeURIComponent(endpointId)}/purge`,
+      { method: "POST" },
+    ),
+
+  certs: () => request<CertView[]>("/api/v1/ops/certs"),
+  addCert: (host: string, port: number, site: string) =>
+    request<CertView>("/api/v1/ops/certs", {
+      method: "POST",
+      body: JSON.stringify({ host, port, site }),
+    }),
+  checkCert: (id: string) =>
+    request<CertView>(`/api/v1/ops/certs/${encodeURIComponent(id)}/check`, { method: "POST" }),
+  deleteCert: (id: string) =>
+    request<void>(`/api/v1/ops/certs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  // Hospital Ops: Switch Port-MAC, Auto NAS Backups, Shift Digest, QR Lookup, Staff Portal
+  pollSwitchPorts: (deviceId: string) =>
+    request<PortPollResponse>(
+      `/api/v1/hospital/switches/${encodeURIComponent(deviceId)}/poll-ports`,
+      { method: "POST" },
+    ),
+  switchPorts: (deviceId?: string, q?: string) => {
+    const params = new URLSearchParams();
+    if (deviceId) params.set("device_id", deviceId);
+    if (q) params.set("q", q);
+    const qs = params.toString();
+    return request<SwitchPortView[]>(`/api/v1/hospital/switches/ports${qs ? `?${qs}` : ""}`);
+  },
+  locateSwitchPort: (q: string) =>
+    request<SwitchPortView[]>(`/api/v1/hospital/switches/locate?q=${encodeURIComponent(q)}`),
+
+  backupSchedules: () => request<BackupScheduleView[]>("/api/v1/hospital/backups/schedules"),
+  createBackupSchedule: (payload: {
+    name: string;
+    site: string;
+    target_path: string;
+    schedule_cron: string;
+    include_db: boolean;
+    include_switch_configs: boolean;
+    send_digest: boolean;
+  }) =>
+    request<BackupScheduleView>("/api/v1/hospital/backups/schedules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteBackupSchedule: (id: string) =>
+    request<void>(`/api/v1/hospital/backups/schedules/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  runBackupSchedule: (id: string) =>
+    request<BackupRunView>(`/api/v1/hospital/backups/schedules/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+    }),
+  backupRuns: () => request<BackupRunView[]>("/api/v1/hospital/backups/runs"),
+  shiftHandoverDigest: (site?: string) =>
+    request<ShiftHandoverDigest>(
+      `/api/v1/hospital/digest/handover${site ? `?site=${encodeURIComponent(site)}` : ""}`,
+    ),
+
+  lookupAssetByTag: (tag: string) =>
+    request<AssetLookupResult>(`/api/v1/hospital/assets/lookup?tag=${encodeURIComponent(tag)}`),
+
+  portalStatus: () => request<PortalStatusResponse>("/api/v1/portal/status"),
+  portalSubmitTicket: (payload: {
+    title: string;
+    description?: string;
+    department: string;
+    priority: "low" | "normal" | "high" | "critical";
+    requester_name: string;
+    room_location?: string;
+    contact_ext?: string;
+  }) =>
+    request<PortalTicketReceipt>("/api/v1/portal/tickets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  portalTrackTicket: (code: string) =>
+    request<PortalTicketReceipt>(`/api/v1/portal/tickets/${encodeURIComponent(code)}`),
+
+  // Advanced Ops (all 11 features)
+  createRemoteSession: (payload: {
+    target_host: string;
+    protocol: "rdp" | "vnc" | "ssh";
+    port: number;
+    username?: string;
+    gateway_url?: string;
+    site: string;
+  }) =>
+    request<RemoteSessionView>("/api/v1/advanced/remote-session", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  patches: () => request<PatchView[]>("/api/v1/advanced/patches"),
+  scanPatches: (site: string) =>
+    request<PatchView[]>(`/api/v1/advanced/patches/scan?site=${encodeURIComponent(site)}`, {
+      method: "POST",
+    }),
+  approvePushPatch: (id: string) =>
+    request<PatchView>(`/api/v1/advanced/patches/${encodeURIComponent(id)}/approve-push`, {
+      method: "POST",
+    }),
+
+  sshHosts: () => request<SshHostView[]>("/api/v1/advanced/ssh/hosts"),
+  createSshHost: (payload: {
+    hostname: string;
+    ip_address: string;
+    port: number;
+    username: string;
+    os_family: "linux" | "macos" | "freebsd";
+    site: string;
+  }) =>
+    request<SshHostView>("/api/v1/advanced/ssh/hosts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  execSshHost: (
+    id: string,
+    command: "uptime" | "disk_usage" | "list_packages" | "memory" | "network_ifaces",
+  ) =>
+    request<SshHostView>(`/api/v1/advanced/ssh/hosts/${encodeURIComponent(id)}/exec`, {
+      method: "POST",
+      body: JSON.stringify({ command }),
+    }),
+  deleteSshHost: (id: string) =>
+    request<void>(`/api/v1/advanced/ssh/hosts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  changePortVlan: (
+    portId: string,
+    payload: {
+      vlan_id: number;
+      dot1x_mode: "auto" | "force-authorized" | "mab" | "disabled";
+      reason: string;
+    },
+  ) =>
+    request<{ status: string; previous_vlan: number | null; new_vlan: number }>(
+      `/api/v1/advanced/switches/ports/${encodeURIComponent(portId)}/vlan`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+
+  topTalkers: () => request<NetflowView[]>("/api/v1/advanced/netflow/top-talkers"),
+  sampleNetflow: (site: string) =>
+    request<NetflowView[]>(`/api/v1/advanced/netflow/sample?site=${encodeURIComponent(site)}`, {
+      method: "POST",
+    }),
+
+  edrIncidents: () => request<EdrIncidentView[]>("/api/v1/advanced/edr/incidents"),
+  createEdrIncident: (payload: {
+    provider: string;
+    site: string;
+    hostname: string;
+    threat_name: string;
+    severity: "low" | "medium" | "high" | "critical";
+    auto_isolate: boolean;
+  }) =>
+    request<EdrIncidentView>("/api/v1/advanced/edr/incidents", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  releaseEdrIncident: (id: string) =>
+    request<EdrIncidentView>(`/api/v1/advanced/edr/incidents/${encodeURIComponent(id)}/release`, {
+      method: "POST",
+    }),
+
+  workflows: () => request<WorkflowRunView[]>("/api/v1/advanced/workflows"),
+  runOnboarding: (payload: {
+    employee_name: string;
+    sam_account_name: string;
+    department: string;
+    email?: string;
+    groups: string[];
+    assign_asset_tag?: string;
+    site: string;
+  }) =>
+    request<WorkflowRunView>("/api/v1/advanced/workflows/onboarding", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  runOffboarding: (payload: {
+    employee_name: string;
+    sam_account_name: string;
+    department: string;
+    reclaim_asset_tag?: string;
+    site: string;
+  }) =>
+    request<WorkflowRunView>("/api/v1/advanced/workflows/offboarding", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  cloudSyncs: () => request<CloudSyncView[]>("/api/v1/advanced/cloud/sync"),
+  triggerCloudSync: (tenant_name: string, site: string) =>
+    request<CloudSyncView>("/api/v1/advanced/cloud/sync", {
+      method: "POST",
+      body: JSON.stringify({ tenant_name, site }),
+    }),
+
+  lookupWarranty: (assetId: string) =>
+    request<WarrantyLookupResponse>(
+      `/api/v1/advanced/warranty/lookup/${encodeURIComponent(assetId)}`,
+      { method: "POST" },
+    ),
+
+  wifiAps: () => request<WifiApView[]>("/api/v1/advanced/wifi/aps"),
+  pollWifiAps: (site: string) =>
+    request<WifiApView[]>(`/api/v1/advanced/wifi/aps/poll?site=${encodeURIComponent(site)}`, {
+      method: "POST",
+    }),
+  createWifiAp: (payload: {
+    name: string;
+    ip_address: string;
+    zone: string;
+    floor: string;
+    site: string;
+    connected_clients: number;
+    channel: number;
+    interference_pct: number;
+    signal_dbm: number;
+  }) =>
+    request<WifiApView>("/api/v1/advanced/wifi/aps", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  nocSummary: (site?: string) =>
+    request<NocSummary>(
+      `/api/v1/advanced/noc/summary${site ? `?site=${encodeURIComponent(site)}` : ""}`,
+    ),
+};
+
+export type RemoteSessionView = {
+  session_id: string;
+  protocol: string;
+  target_host: string;
+  port: number;
+  ws_broker_url: string;
+  embed_url: string;
+  expires_at: string;
+  note: string;
+};
+
+export type PatchView = {
+  id: string;
+  kb_id: string;
+  cve_id: string | null;
+  title: string;
+  severity: string;
+  status: string;
+  target_site: string;
+  affected_count: number;
+  approved_by: string | null;
+  deployed_at: string | null;
+  created_at: string;
+};
+
+export type SshHostView = {
+  id: string;
+  hostname: string;
+  ip_address: string;
+  port: number;
+  username: string;
+  os_family: string;
+  site: string;
+  status: string;
+  package_count: number;
+  last_command_output: string | null;
+  last_seen_at: string;
+};
+
+export type NetflowView = {
+  id: string;
+  site: string;
+  src_ip: string;
+  dst_ip: string;
+  src_hostname: string | null;
+  application: string;
+  protocol: string;
+  mb_transferred: number;
+  bandwidth_mbps: number;
+  captured_at: string;
+};
+
+export type EdrIncidentView = {
+  id: string;
+  provider: string;
+  site: string;
+  endpoint_id: string | null;
+  hostname: string;
+  threat_name: string;
+  severity: string;
+  auto_isolated: boolean;
+  status: string;
+  detected_at: string;
+};
+
+export type WorkflowRunView = {
+  id: string;
+  workflow_type: string;
+  employee_name: string;
+  sam_account_name: string;
+  department: string;
+  site: string;
+  steps_summary: string;
+  status: string;
+  executed_by: string;
+  executed_at: string;
+};
+
+export type CloudSyncView = {
+  id: string;
+  tenant_name: string;
+  site: string;
+  synced_users: number;
+  compliant_devices: number;
+  noncompliant_devices: number;
+  status: string;
+  summary: string;
+  synced_at: string;
+};
+
+export type WarrantyLookupResponse = {
+  asset_id: string;
+  asset_tag: string;
+  vendor: string;
+  serial_number: string;
+  coverage_tier: string;
+  warranty_expires_at: string;
+  days_remaining: number;
+};
+
+export type WifiApView = {
+  id: string;
+  name: string;
+  ip_address: string;
+  zone: string;
+  floor: string;
+  site: string;
+  status: string;
+  connected_clients: number;
+  channel: number;
+  interference_pct: number;
+  signal_dbm: number;
+  health: "optimal" | "congested" | "critical";
+};
+
+export type NocSummary = {
+  generated_at: string;
+  site: string;
+  endpoints_online: number;
+  endpoints_total: number;
+  devices_total: number;
+  ssh_hosts_total: number;
+  open_tickets: number;
+  critical_tickets: number;
+  open_edr_incidents: number;
+  pending_critical_patches: number;
+  wifi_aps_total: number;
+  wifi_total_clients: number;
+  top_talkers: NetflowView[];
+  wifi_aps: WifiApView[];
+  recent_tickets: { title: string; department: string; priority: string; status: string }[];
+};
+
+export type SwitchPortView = {
+  id: string;
+  device_id: string;
+  device_name: string;
+  site: string;
+  port_name: string;
+  admin_status: string;
+  oper_status: string;
+  vlan_id: number | null;
+  speed_mbps: number | null;
+  in_kbps: number | null;
+  out_kbps: number | null;
+  connected_mac: string | null;
+  connected_ip: string | null;
+  connected_hostname: string | null;
+  polled_at: string;
+};
+
+export type PortPollResponse = {
+  device_id: string;
+  device_name: string;
+  ports_polled: number;
+  active_ports: number;
+  matched_endpoints: number;
+  polled_at: string;
+};
+
+export type BackupScheduleView = {
+  id: string;
+  name: string;
+  site: string;
+  target_path: string;
+  schedule_cron: string;
+  include_db: boolean;
+  include_switch_configs: boolean;
+  send_digest: boolean;
+  enabled: boolean;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_message: string | null;
+  created_by: string;
+  created_at: string;
+};
+
+export type BackupRunView = {
+  id: string;
+  schedule_id: string;
+  schedule_name: string;
+  site: string;
+  target_path: string;
+  status: string;
+  bytes_written: number;
+  summary: string;
+  started_at: string;
+  finished_at: string;
+};
+
+export type ShiftHandoverDigest = {
+  generated_at: string;
+  site: string;
+  endpoints_total: number;
+  endpoints_online: number;
+  endpoints_offline: number;
+  devices_total: number;
+  open_tickets: number;
+  critical_tickets: number;
+  expiring_certs: number;
+  expiring_warranties: number;
+  latest_backup_status: string;
+  markdown_summary: string;
+};
+
+export type AssetLookupResult = {
+  asset_tag: string;
+  device_type: string;
+  hostname: string;
+  department: string;
+  room_location: string | null;
+  serial_number: string | null;
+  assigned_user: string | null;
+  warranty_expires_at: string | null;
+  endpoint_id: string | null;
+  endpoint_ip: string | null;
+  endpoint_status: string | null;
+  endpoint_os: string | null;
+  switch_name: string | null;
+  switch_port: string | null;
+  vlan_id: number | null;
+  open_ticket_count: number;
+};
+
+export type PortalStatusResponse = {
+  hospital_name: string;
+  updated_at: string;
+  services: { name: string; status: "operational" | "degraded"; detail: string }[];
+};
+
+export type PortalTicketReceipt = {
+  tracking_code: string;
+  title: string;
+  department: string;
+  priority: string;
+  status: string;
+  requester_name: string;
+  assigned_to: string | null;
+  created_at: string;
+  resolved_at: string | null;
 };

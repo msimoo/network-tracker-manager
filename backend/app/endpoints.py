@@ -23,10 +23,13 @@ from app.endpoint_control import (
     POWER_ACTIONS,
     ActionName,
     fetch_endpoint_event_logs,
+    fetch_endpoint_hardware,
     fetch_endpoint_local_admins,
     fetch_endpoint_processes,
+    fetch_endpoint_scheduled_tasks,
     fetch_endpoint_services,
     fetch_endpoint_sessions,
+    fetch_endpoint_startup_items,
     run_endpoint_action,
 )
 from app.models import (
@@ -607,6 +610,118 @@ def _window_view(row: MaintenanceWindow) -> MaintenanceWindowView:
     )
 
 
+class FleetSweepResult(BaseModel):
+    probed: int
+    online: int
+    offline: int
+
+
+@router.post("/sweep-health", response_model=FleetSweepResult)
+def sweep_fleet_health(
+    actor: AuthSession = Depends(require_access("endpoint.control")),
+) -> FleetSweepResult:
+    """Probe all in-scope endpoints in parallel and refresh online/offline status."""
+    from concurrent.futures import ThreadPoolExecutor
+    from app.winrm_client import probe_host_tcp
+
+    sites = _sites(actor)
+    with SessionLocal() as session:
+        endpoints = session.query(Endpoint).filter(Endpoint.site.in_(sites)).all()
+        targets = [(ep.id, ep.ip_address or ep.hostname) for ep in endpoints]
+
+    if not targets:
+        return FleetSweepResult(probed=0, online=0, offline=0)
+
+    def _check(pair: tuple[str, str]) -> tuple[str, bool]:
+        eid, host = pair
+        return eid, probe_host_tcp(host, timeout=min(0.4, settings.endpoint_probe_timeout_seconds))
+
+    with ThreadPoolExecutor(max_workers=min(48, len(targets))) as pool:
+        outcomes = list(pool.map(_check, targets))
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    online_count = 0
+    offline_count = 0
+    with SessionLocal() as session:
+        for eid, reachable in outcomes:
+            ep = session.get(Endpoint, eid)
+            if ep is None:
+                continue
+            ep.online = reachable
+            ep.last_probe_at = now
+            if reachable:
+                ep.last_seen_at = now
+                online_count += 1
+            else:
+                offline_count += 1
+        session.commit()
+
+    append_audit_event(
+        actor=actor,
+        action="endpoint.fleet_sweep",
+        target_type="site",
+        target_id=",".join(sorted(sites)),
+        outcome="succeeded",
+        correlation_id=str(uuid4()),
+        details={"probed": str(len(outcomes)), "online": str(online_count), "offline": str(offline_count)},
+    )
+    return FleetSweepResult(probed=len(outcomes), online=online_count, offline=offline_count)
+
+
+@router.get("/locate-user", response_model=list[EndpointSummary])
+def locate_user_endpoints(
+    q: str = Query(min_length=1, max_length=128),
+    actor: AuthSession = Depends(require_access("endpoint.read")),
+) -> list[EndpointSummary]:
+    """Find every in-scope PC where a matching user is currently signed in."""
+    sites = _sites(actor)
+    needle = q.strip().lower()
+    with SessionLocal() as session:
+        endpoints = (
+            session.query(Endpoint)
+            .filter(Endpoint.site.in_(sites), Endpoint.logged_in_user.isnot(None))
+            .order_by(Endpoint.hostname)
+            .all()
+        )
+        matches = [ep for ep in endpoints if needle in (ep.logged_in_user or "").lower()]
+        return [_summary_of(ep) for ep in matches]
+
+
+@router.get("/{endpoint_id}/rdp")
+def download_rdp_file(
+    endpoint_id: str,
+    actor: AuthSession = Depends(require_access("endpoint.control")),
+) -> Response:
+    """Generate a one-click Microsoft Remote Desktop (.rdp) launch file."""
+    with SessionLocal() as session:
+        endpoint = _load_endpoint(session, actor, endpoint_id)
+        address = endpoint.ip_address or endpoint.hostname
+        hostname = endpoint.hostname
+    safe_name = "".join(ch for ch in hostname if ch.isalnum() or ch in "._-") or "endpoint"
+    content = (
+        f"full address:s:{address}\r\n"
+        "prompt for credentials:i:1\r\n"
+        "administrative session:i:1\r\n"
+        "screen mode id:i:2\r\n"
+        "smart sizing:i:1\r\n"
+        "authentication level:i:2\r\n"
+    )
+    append_audit_event(
+        actor=actor,
+        action="endpoint.rdp_launch",
+        target_type="endpoint",
+        target_id=endpoint_id,
+        outcome="succeeded",
+        correlation_id=str(uuid4()),
+        details={"hostname": hostname, "address": address},
+    )
+    return Response(
+        content=content,
+        media_type="application/x-rdp",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.rdp"'},
+    )
+
+
 @router.get("/schedules", response_model=list[MaintenanceWindowView])
 def list_maintenance_windows(
     actor: AuthSession = Depends(require_access("endpoint.read")),
@@ -1178,3 +1293,93 @@ def get_endpoint_local_admins(
         )
         for item in items
     ]
+
+
+class ScheduledTaskView(BaseModel):
+    name: str
+    path: str
+    state: str
+
+
+class StartupItemView(BaseModel):
+    name: str
+    command: str
+    location: str
+
+
+class HardwareView(BaseModel):
+    manufacturer: str | None = None
+    model: str | None = None
+    serial_number: str | None = None
+    bios_version: str | None = None
+    ram_gb: float | None = None
+    disks: list[dict[str, object]] = Field(default_factory=list)
+
+
+@router.get("/{endpoint_id}/scheduled-tasks", response_model=list[ScheduledTaskView])
+def get_endpoint_scheduled_tasks(
+    endpoint_id: str,
+    actor: AuthSession = Depends(require_access("endpoint.control")),
+) -> list[ScheduledTaskView]:
+    if not settings.winrm_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WinRM collection is not configured",
+        )
+    with SessionLocal() as session:
+        endpoint = _load_endpoint(session, actor, endpoint_id)
+        session.expunge(endpoint)
+    try:
+        items = fetch_endpoint_scheduled_tasks(endpoint)
+    except WinrmError as error:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
+    return [ScheduledTaskView(name=t.name, path=t.path, state=t.state) for t in items]
+
+
+@router.get("/{endpoint_id}/startup-items", response_model=list[StartupItemView])
+def get_endpoint_startup_items(
+    endpoint_id: str,
+    actor: AuthSession = Depends(require_access("endpoint.control")),
+) -> list[StartupItemView]:
+    if not settings.winrm_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WinRM collection is not configured",
+        )
+    with SessionLocal() as session:
+        endpoint = _load_endpoint(session, actor, endpoint_id)
+        session.expunge(endpoint)
+    try:
+        items = fetch_endpoint_startup_items(endpoint)
+    except WinrmError as error:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
+    return [
+        StartupItemView(name=i.name, command=i.command, location=i.location) for i in items
+    ]
+
+
+@router.get("/{endpoint_id}/hardware", response_model=HardwareView)
+def get_endpoint_hardware(
+    endpoint_id: str,
+    actor: AuthSession = Depends(require_access("endpoint.control")),
+) -> HardwareView:
+    if not settings.winrm_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WinRM collection is not configured",
+        )
+    with SessionLocal() as session:
+        endpoint = _load_endpoint(session, actor, endpoint_id)
+        session.expunge(endpoint)
+    try:
+        info = fetch_endpoint_hardware(endpoint)
+    except WinrmError as error:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
+    return HardwareView(
+        manufacturer=info.manufacturer,
+        model=info.model,
+        serial_number=info.serial_number,
+        bios_version=info.bios_version,
+        ram_gb=info.ram_gb,
+        disks=info.disks,
+    )

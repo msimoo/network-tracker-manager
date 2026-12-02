@@ -664,7 +664,7 @@ class DisabledDirectory:
 @lru_cache
 def get_directory() -> Directory:
     settings = get_settings()
-    if settings.ad_ldap_host:
+    if settings.ad_ldap_host and settings.ad_ldap_bind_dn and settings.ad_ldap_bind_password:
         from app.ad_ldap import LdapDirectory
 
         return LdapDirectory(settings)

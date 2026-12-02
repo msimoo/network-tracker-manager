@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api, type Plan, type StaleCandidates } from "../api";
+import { PageGuide } from "../components/PageGuide";
 
 function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
@@ -156,6 +157,16 @@ export function ReviewView({ canApprove, subject }: { canApprove: boolean; subje
           </label>
         </div>
       </div>
+
+      <PageGuide
+        title="Stale Account Review"
+        summary="Safely disable inactive AD accounts using a two-person approval workflow."
+        steps={[
+          { label: "1. Pick cutoff", detail: "Choose an inactivity threshold (e.g. 90 days); AD replication lag margin is added automatically." },
+          { label: "2. Draft & submit plan", detail: "Select candidate users and click Draft plan to freeze the list with a cryptographic digest." },
+          { label: "3. Second-operator approval", detail: "A different admin signs in and approves the plan; targets are re-checked before disabling." },
+        ]}
+      />
 
       <div className="grid">
         <section className="panel" aria-labelledby="candidates-title">

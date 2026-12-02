@@ -771,3 +771,142 @@ def delete_dhcp_lease(
         correlation_id=lease_id,
         details={"ip": ip_str},
     )
+
+
+# -- Interactive Network Topology Graph -------------------------------------
+
+
+class TopologyNode(BaseModel):
+    id: str
+    label: str
+    kind: Literal["gateway", "switch", "dc", "server", "department"]
+    ip: str | None = None
+    status: Literal["online", "offline", "warning"] = "online"
+    count: int = 1
+    detail: str | None = None
+
+
+class TopologyEdge(BaseModel):
+    source: str
+    target: str
+
+
+class TopologyGraph(BaseModel):
+    nodes: list[TopologyNode]
+    edges: list[TopologyEdge]
+
+
+def _dept_for(hostname: str, os_name: str | None) -> str:
+    upper = hostname.upper()
+    os_u = (os_name or "").upper()
+    if "DOMAIN CONTROLLER" in os_u or "PDC" in upper or upper.endswith("DC"):
+        return "dc"
+    if any(k in upper for k in ("SERVER", "DB", "KASPERSKY", "BIOTIME", "NAS", "HOSPITAL")):
+        return "server"
+    if "PHARM" in upper:
+        return "Pharmacy"
+    if any(k in upper for k in ("RADIO", "X-RAY", "CT-", "LAB", "ENDISCOP")):
+        return "Radiology & Lab"
+    if any(k in upper for k in ("FINANCE", "ACCOUNT", "MANAGE", "MARKET")):
+        return "Finance & Admin"
+    if "CONTRAC" in upper:
+        return "Contracts"
+    if any(k in upper for k in ("ER", "CCU", "OBS", "MEDICAL", "ADDMISSION", "RECSPTION")):
+        return "Clinical"
+    if "IT-" in upper or "DESKTOP-2P4RQ80" in upper:
+        return "IT & Network"
+    return "Workstations"
+
+
+@router.get("/topology", response_model=TopologyGraph)
+def get_network_topology(
+    actor: AuthSession = Depends(require_access("network.read")),
+) -> TopologyGraph:
+    sites = _sites(actor)
+    nodes: list[TopologyNode] = []
+    edges: list[TopologyEdge] = []
+
+    with SessionLocal() as session:
+        devices = (
+            session.query(NetworkDevice)
+            .filter(NetworkDevice.site.in_(sites))
+            .order_by(NetworkDevice.management_address)
+            .all()
+        )
+        endpoints = (
+            session.query(Endpoint)
+            .filter(Endpoint.site.in_(sites))
+            .order_by(Endpoint.hostname)
+            .all()
+        )
+
+    gateway = next(
+        (d for d in devices if "gateway" in (d.model or "").lower() or "pfsense" in d.name.lower()),
+        None,
+    )
+    gw_id = f"gw-{gateway.id}" if gateway else "gw-root"
+    nodes.append(
+        TopologyNode(
+            id=gw_id,
+            label=gateway.name if gateway else "LAN Gateway",
+            kind="gateway",
+            ip=gateway.management_address if gateway else None,
+            status="online" if not gateway or gateway.status != "error" else "offline",
+            detail=gateway.model if gateway else "Default gateway",
+        )
+    )
+
+    switches = [d for d in devices if not gateway or d.id != gateway.id]
+    primary_switch_id = gw_id
+    for sw in switches[:6]:
+        sid = f"sw-{sw.id}"
+        if primary_switch_id == gw_id:
+            primary_switch_id = sid
+        nodes.append(
+            TopologyNode(
+                id=sid,
+                label=sw.name,
+                kind="switch",
+                ip=sw.management_address,
+                status="offline" if sw.status == "error" else "online",
+                detail=f"{sw.vendor or 'Switch'} · {sw.model or ''}".strip(" ·"),
+            )
+        )
+        edges.append(TopologyEdge(source=gw_id, target=sid))
+
+    dept_buckets: dict[str, list[Endpoint]] = {}
+    for ep in endpoints:
+        bucket = _dept_for(ep.hostname, ep.os_name)
+        if bucket in ("dc", "server"):
+            nid = f"ep-{ep.id}"
+            nodes.append(
+                TopologyNode(
+                    id=nid,
+                    label=ep.hostname,
+                    kind=bucket,  # type: ignore[arg-type]
+                    ip=ep.ip_address,
+                    status="warning" if ep.quarantined else ("offline" if ep.online is False else "online"),
+                    detail=ep.os_name,
+                )
+            )
+            edges.append(TopologyEdge(source=primary_switch_id, target=nid))
+        else:
+            dept_buckets.setdefault(bucket, []).append(ep)
+
+    for dept, members in sorted(dept_buckets.items()):
+        online_c = sum(1 for m in members if m.online is True)
+        offline_c = sum(1 for m in members if m.online is False)
+        did = f"dept-{dept.lower().replace(' ', '-')}"
+        nodes.append(
+            TopologyNode(
+                id=did,
+                label=dept,
+                kind="department",
+                count=len(members),
+                status="warning" if offline_c > 0 else "online",
+                detail=f"{online_c}/{len(members)} online",
+            )
+        )
+        edges.append(TopologyEdge(source=primary_switch_id, target=did))
+
+    return TopologyGraph(nodes=nodes, edges=edges)

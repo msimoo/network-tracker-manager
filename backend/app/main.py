@@ -14,15 +14,22 @@ from app.audit import append_audit_event
 from app.audit_api import router as audit_router
 from app.alerts_api import router as alerts_router
 from app.ad import router as ad_router
+from app.advanced_ops import router as advanced_ops_router
 from app.auth import require_access, router as auth_router
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AuthSession
 from app.endpoints import router as endpoints_router
+from app.enterprise_ops import router as enterprise_ops_router
+from app.gpo_health import router as gpo_health_router
+from app.hospital_ops import portal_router, router as hospital_ops_router
 from app.network import router as network_router
 from app.network_infra import router as network_infra_router
+from app.notifications import router as notifications_router
 from app.operations import router as operations_router
 from app.plans import router as plans_router
+from app.reports import router as reports_router
+from app.security_ops import router as security_router
 from app.stale import router as stale_router
 from app.status import router as status_router
 from app.worker import record_fixture_result
@@ -38,15 +45,23 @@ app.add_middleware(
 )
 app.include_router(auth_router)
 app.include_router(ad_router)
+app.include_router(gpo_health_router)
 app.include_router(network_router)
 app.include_router(network_infra_router)
 app.include_router(audit_router)
 app.include_router(stale_router)
 app.include_router(plans_router)
 app.include_router(endpoints_router)
+app.include_router(security_router)
 app.include_router(status_router)
 app.include_router(operations_router)
 app.include_router(alerts_router)
+app.include_router(notifications_router)
+app.include_router(reports_router)
+app.include_router(enterprise_ops_router)
+app.include_router(hospital_ops_router)
+app.include_router(portal_router)
+app.include_router(advanced_ops_router)
 
 
 class FixtureJobRequest(BaseModel):
@@ -140,4 +155,13 @@ def create_fixture_job(
         correlation_id=job_id,
     )
     return {"job_id": job_id}
+
+
+# Serve the built React UI in single-service production mode (when frontend/dist exists).
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+
+_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if (_FRONTEND_DIST / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=str(_FRONTEND_DIST), html=True), name="frontend")
 

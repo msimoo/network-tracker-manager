@@ -6,7 +6,9 @@ import {
   type AlertCounts,
   type AlertItem,
   type AlertRule,
+  type NotificationChannelView,
 } from "../api";
+import { PageGuide } from "../components/PageGuide";
 
 type Filter = "active" | "open" | "acknowledged" | "resolved";
 
@@ -47,6 +49,13 @@ export function AlertsView({
   const [items, setItems] = useState<AlertItem[]>([]);
   const [counts, setCounts] = useState<AlertCounts | null>(null);
   const [rules, setRules] = useState<AlertRule[]>([]);
+  const [channels, setChannels] = useState<NotificationChannelView[]>([]);
+  const [chForm, setChForm] = useState({
+    name: "",
+    channel_type: "telegram" as "telegram" | "teams" | "webhook" | "email",
+    target: "",
+    min_severity: "warning" as "info" | "warning" | "critical",
+  });
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -67,6 +76,11 @@ export function AlertsView({
   useEffect(() => {
     void load(filter);
   }, [filter, load]);
+
+  useEffect(() => {
+    if (!canConfigure) return;
+    api.alertChannels().then(setChannels).catch(() => setChannels([]));
+  }, [canConfigure]);
 
   async function act(alert: AlertItem, action: "acknowledge" | "resolve") {
     setBusy(true);
@@ -162,6 +176,16 @@ export function AlertsView({
           )}
         </div>
       </div>
+
+      <PageGuide
+        title="Alerts"
+        summary="Track and resolve network, switch port, and endpoint health episodes."
+        steps={[
+          { label: "Filter episodes", detail: "Switch between Active, Open, Acknowledged, and Resolved episodes." },
+          { label: "Acknowledge or resolve", detail: "Acknowledge an alert while investigating so teammates know it is owned, then Resolve when fixed." },
+          { label: "Tune rules", detail: "Platform and DC admins can adjust thresholds, severity, or disable rules in the Rules panel." },
+        ]}
+      />
 
       <dl className="kpis">
         <div className={`kpi${(counts?.critical ?? 0) > 0 ? " alert" : ""}`}>
@@ -368,6 +392,111 @@ export function AlertsView({
           ))}
         </ul>
       </section>
+
+      {canConfigure && (
+        <section className="panel" aria-labelledby="channels-title" style={{ marginTop: 18 }}>
+          <div className="panel-head">
+            <h2 className="panel-title" id="channels-title">
+              Outbound notifications (Telegram / Teams / Webhook / Email)
+            </h2>
+            <span className="chip">{channels.length}</span>
+          </div>
+          <div className="panel-body">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setBusy(true);
+                try {
+                  await api.createAlertChannel(chForm);
+                  setChForm({ ...chForm, name: "", target: "" });
+                  setChannels(await api.alertChannels());
+                  setStatus("Notification channel saved.");
+                } catch (err) {
+                  setStatus(describe(err));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}
+            >
+              <input
+                required
+                placeholder="Channel name (IT Telegram)"
+                value={chForm.name}
+                onChange={(e) => setChForm({ ...chForm, name: e.target.value })}
+              />
+              <select
+                value={chForm.channel_type}
+                onChange={(e) =>
+                  setChForm({
+                    ...chForm,
+                    channel_type: e.target.value as "telegram" | "teams" | "webhook" | "email",
+                  })
+                }
+              >
+                <option value="telegram">Telegram (token|chat_id)</option>
+                <option value="teams">Microsoft Teams Webhook</option>
+                <option value="webhook">Generic JSON Webhook</option>
+                <option value="email">Email</option>
+              </select>
+              <input
+                required
+                placeholder="Webhook URL or bot_token|chat_id"
+                value={chForm.target}
+                onChange={(e) => setChForm({ ...chForm, target: e.target.value })}
+                style={{ flex: "1 1 200px" }}
+              />
+              <button type="submit" className="btn tiny" disabled={busy}>
+                Add channel
+              </button>
+            </form>
+            <ul className="rows">
+              {channels.map((ch) => (
+                <li key={ch.id}>
+                  <span className="row-main">
+                    <strong>
+                      {ch.name} ({ch.channel_type})
+                    </strong>
+                    <small>
+                      {ch.target_masked} · min severity: {ch.min_severity}
+                    </small>
+                  </span>
+                  <span className="row-end" style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn ghost tiny"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const r = await api.testAlertChannel(ch.id);
+                          setStatus(`Test ${ch.name}: ${r.delivered ? "delivered" : "failed"} (${r.detail})`);
+                        } catch (err) {
+                          setStatus(describe(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Test
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost tiny"
+                      onClick={async () => {
+                        await api.deleteAlertChannel(ch.id);
+                        setChannels(await api.alertChannels());
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
 
       {status && (
         <p role="status" className="status">

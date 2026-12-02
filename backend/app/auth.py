@@ -95,6 +95,11 @@ class DevSessionRequest(BaseModel):
     scopes: list[str] = Field(default_factory=list, max_length=100)
 
 
+class AdLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=1, max_length=256)
+
+
 def _digest(value: str) -> str:
     return sha256(value.encode("utf-8")).hexdigest()
 
@@ -267,6 +272,141 @@ def create_dev_session(request: DevSessionRequest, response: Response) -> dict[s
     )
     _set_auth_cookies(response, session_token, csrf_token)
     return {"csrf_token": csrf_token, "role": request.role, "scopes": sorted(set(request.scopes))}
+
+
+def authenticate_ad_credentials(username: str, password: str) -> tuple[str, str, list[str]]:
+    """Bind to the configured Domain Controller over LDAPS and read group CNs.
+
+    Returns ``(subject, display_name, group_names)``. Raises ``ValueError`` on
+    invalid credentials or ``RuntimeError`` when LDAPS is unavailable.
+    """
+    import ssl
+    from ldap3 import NONE, SUBTREE, Connection, Server, Tls
+    from ldap3.core.exceptions import LDAPBindError, LDAPException
+    from ldap3.utils.conv import escape_filter_chars
+    from app.ad_ldap import upn_suffix_from_dn
+
+    cfg = get_settings()
+    if not cfg.ad_ldap_host or not cfg.ad_ldap_root_dn:
+        raise RuntimeError("Active Directory LDAP is not configured")
+    if not cfg.ad_ldap_allow_insecure_lan and not cfg.ad_ldap_ca_bundle:
+        raise RuntimeError("Active Directory LDAPS is not configured")
+
+    raw_user = username.strip()
+    if "@" in raw_user or "\\" in raw_user:
+        bind_user = raw_user
+        sam = raw_user.split("\\")[-1].split("@")[0]
+    else:
+        suffix = cfg.ad_upn_suffix or upn_suffix_from_dn(cfg.ad_ldap_root_dn)
+        bind_user = f"{raw_user}@{suffix}" if suffix else raw_user
+        sam = raw_user
+
+    if cfg.ad_ldap_allow_insecure_lan:
+        server = Server(
+            cfg.ad_ldap_host,
+            port=cfg.ad_ldap_port,
+            use_ssl=False,
+            connect_timeout=cfg.ad_ldap_timeout_seconds,
+            get_info=NONE,
+        )
+    else:
+        tls = Tls(
+            validate=ssl.CERT_REQUIRED,
+            ca_certs_file=cfg.ad_ldap_ca_bundle,
+            version=ssl.PROTOCOL_TLS_CLIENT,
+        )
+        server = Server(
+            cfg.ad_ldap_host,
+            port=cfg.ad_ldap_port,
+            use_ssl=not cfg.ad_ldap_start_tls,
+            tls=tls,
+            connect_timeout=cfg.ad_ldap_timeout_seconds,
+            get_info=NONE,
+        )
+    try:
+        conn = Connection(
+            server,
+            user=bind_user,
+            password=password,
+            authentication="SIMPLE",
+            receive_timeout=cfg.ad_ldap_timeout_seconds,
+            raise_exceptions=True,
+        )
+        if cfg.ad_ldap_start_tls and not cfg.ad_ldap_allow_insecure_lan:
+            conn.open()
+            conn.start_tls()
+            conn.bind()
+        else:
+            conn.bind()
+    except LDAPBindError as error:
+        raise ValueError("Invalid Active Directory username or password") from error
+    except LDAPException as error:
+        raise RuntimeError("Domain Controller unreachable") from error
+
+    try:
+        conn.search(
+            cfg.ad_ldap_root_dn,
+            f"(&(objectClass=user)(sAMAccountName={escape_filter_chars(sam)}))",
+            search_scope=SUBTREE,
+            attributes=["displayName", "name", "sAMAccountName", "memberOf"],
+        )
+        entries = [item for item in conn.response if item.get("type") == "searchResEntry"]
+        attrs = (entries[0].get("attributes") or {}) if entries else {}
+        display = str(attrs.get("displayName") or attrs.get("name") or sam)
+        raw_groups = attrs.get("memberOf") or []
+        if isinstance(raw_groups, str):
+            raw_groups = [raw_groups]
+        group_names: list[str] = []
+        for dn in raw_groups:
+            dn_str = str(dn)
+            group_names.append(dn_str)
+            first = dn_str.split(",", 1)[0]
+            if first.upper().startswith("CN="):
+                group_names.append(first[3:])
+        return sam, display, group_names
+    finally:
+        try:
+            conn.unbind()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@router.post("/ad-login")
+def ad_login(payload: AdLoginRequest, response: Response) -> dict[str, object]:
+    """Authenticate an operator directly against Active Directory over LDAPS."""
+    cfg = get_settings()
+    if not cfg.ad_login_enabled and not cfg.ad_ldap_host:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Active Directory sign-in is not configured (set ADNMS_AD_LDAP_HOST and ADNMS_AD_LOGIN_ENABLED=true)",
+        )
+    try:
+        subject, display_name, groups = authenticate_ad_credentials(payload.username, payload.password)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+
+    role_map = cfg.ad_login_role_map or cfg.oidc_role_map
+    scope_map = cfg.ad_login_scope_map or cfg.oidc_scope_map
+    mapped_roles = [role_map[g] for g in groups if g in role_map]
+    if not mapped_roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No application role assigned for your Active Directory groups",
+        )
+    role_order = list(ROLE_PERMISSIONS)
+    role = max(mapped_roles, key=role_order.index)
+    scopes = [scope for g in groups for scope in scope_map.get(g, [])]
+    session_token, csrf_token = _create_session(subject, display_name, role, scopes)
+    _set_auth_cookies(response, session_token, csrf_token)
+    return {
+        "csrf_token": csrf_token,
+        "subject": subject,
+        "display_name": display_name,
+        "role": role,
+        "scopes": sorted(set(scopes)),
+    }
 
 
 @router.get("/me")

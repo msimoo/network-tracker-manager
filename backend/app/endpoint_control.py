@@ -16,34 +16,49 @@ from app.database import SessionLocal
 from app.models import AuthSession, Endpoint, EndpointAction
 from app.winrm_client import (
     EventLogEntry,
+    HardwareInfo,
     HostHealth,
     LocalAdminMember,
     ProcessInfo,
+    ScheduledTaskInfo,
     ServiceInfo,
+    StartupItemInfo,
     UserSessionInfo,
     WinrmError,
+    apply_usb_whitelist,
     check_windows_update,
+    collect_hardware_info,
     collect_host_health,
+    control_scheduled_task,
     control_service,
+    disable_startup_item,
     force_logoff,
     get_bitlocker_status,
+    get_defender_status,
     kill_process,
+    klist_purge,
     list_event_logs,
     list_local_admins,
     list_processes,
+    list_scheduled_tasks,
     list_services,
     list_sessions,
+    list_startup_items,
     lock_workstation,
     manage_local_admin,
     map_printer,
     network_repair,
     power_action,
     probe_host_tcp,
+    push_staged_file,
     rename_computer,
+    run_defender_scan,
+    run_disk_cleanup,
     run_gpupdate,
     send_message,
     send_wake_on_lan,
     set_firewall_quarantine,
+    set_power_plan,
     set_rdp_enabled,
     set_usb_storage,
     software_package_action,
@@ -58,15 +73,18 @@ POWER_ACTIONS = frozenset(
         "rename",
         "local_admin",
         "usb_storage",
+        "usb_whitelist_apply",
         "toggle_rdp",
         "quarantine",
         "unquarantine",
+        "push_file",
     }
 )
 CONTROL_ACTIONS = frozenset(
     {
         "probe",
         "gpupdate",
+        "klist_purge",
         "message",
         "map_printer",
         "service_control",
@@ -75,6 +93,12 @@ CONTROL_ACTIONS = frozenset(
         "software_uninstall",
         "windows_update",
         "bitlocker_status",
+        "defender_status",
+        "defender_scan",
+        "scheduled_task_control",
+        "disable_startup_item",
+        "disk_cleanup",
+        "power_plan",
         "network_repair",
         "lock_screen",
     }
@@ -84,6 +108,7 @@ ALL_ACTIONS = POWER_ACTIONS | CONTROL_ACTIONS
 ActionName = Literal[
     "probe",
     "gpupdate",
+    "klist_purge",
     "message",
     "map_printer",
     "service_control",
@@ -92,6 +117,12 @@ ActionName = Literal[
     "software_uninstall",
     "windows_update",
     "bitlocker_status",
+    "defender_status",
+    "defender_scan",
+    "scheduled_task_control",
+    "disable_startup_item",
+    "disk_cleanup",
+    "power_plan",
     "network_repair",
     "lock_screen",
     "restart",
@@ -101,9 +132,11 @@ ActionName = Literal[
     "rename",
     "local_admin",
     "usb_storage",
+    "usb_whitelist_apply",
     "toggle_rdp",
     "quarantine",
     "unquarantine",
+    "push_file",
 ]
 
 
@@ -337,6 +370,47 @@ def run_endpoint_action(
             enabled = bool(params.get("enabled", False))
             output = set_rdp_enabled(target_host, enabled=enabled)
 
+        elif action == "klist_purge":
+            output = klist_purge(target_host)
+
+        elif action == "defender_status":
+            output = get_defender_status(target_host)
+
+        elif action == "defender_scan":
+            scan_type = str(params.get("scan_type") or "QuickScan")
+            output = run_defender_scan(target_host, scan_type)  # type: ignore[arg-type]
+
+        elif action == "scheduled_task_control":
+            task_name = str(params.get("task_name") or "")
+            task_action = str(params.get("task_action") or "")
+            if task_action not in ("run", "enable", "disable"):
+                raise ValueError("task_action must be run, enable, or disable")
+            output = control_scheduled_task(target_host, task_name, task_action)  # type: ignore[arg-type]
+
+        elif action == "disable_startup_item":
+            name = str(params.get("name") or "")
+            location = str(params.get("location") or "")
+            output = disable_startup_item(target_host, name, location)
+
+        elif action == "disk_cleanup":
+            output = run_disk_cleanup(target_host)
+
+        elif action == "power_plan":
+            mode = str(params.get("mode") or "balanced")
+            output = set_power_plan(target_host, mode)  # type: ignore[arg-type]
+
+        elif action == "push_file":
+            filename = str(params.get("filename") or "")
+            content_b64 = str(params.get("content_b64") or "")
+            output = push_staged_file(target_host, filename, content_b64)
+
+        elif action == "usb_whitelist_apply":
+            from app.models import UsbWhitelistDevice
+
+            with SessionLocal() as session:
+                ids = [row.device_id for row in session.query(UsbWhitelistDevice).all()]
+            output = apply_usb_whitelist(target_host, ids)
+
         elif action in ("quarantine", "unquarantine"):
             isolate = action == "quarantine"
             notes: list[str] = []
@@ -435,3 +509,28 @@ def fetch_endpoint_event_logs(
 
 def fetch_endpoint_local_admins(endpoint: Endpoint) -> list[LocalAdminMember]:
     return list_local_admins(endpoint.ip_address or endpoint.hostname)
+
+
+def fetch_endpoint_scheduled_tasks(endpoint: Endpoint) -> list[ScheduledTaskInfo]:
+    return list_scheduled_tasks(endpoint.ip_address or endpoint.hostname)
+
+
+def fetch_endpoint_startup_items(endpoint: Endpoint) -> list[StartupItemInfo]:
+    return list_startup_items(endpoint.ip_address or endpoint.hostname)
+
+
+def fetch_endpoint_hardware(endpoint: Endpoint) -> HardwareInfo:
+    info = collect_hardware_info(endpoint.ip_address or endpoint.hostname)
+    with SessionLocal() as session:
+        stored = session.get(Endpoint, endpoint.id)
+        if stored is not None:
+            stored.hardware_summary = {
+                "manufacturer": info.manufacturer,
+                "model": info.model,
+                "serial_number": info.serial_number,
+                "bios_version": info.bios_version,
+                "ram_gb": info.ram_gb,
+                "disks": info.disks,
+            }
+            session.commit()
+    return info

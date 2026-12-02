@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api, type SystemStatus } from "../api";
+import { PageGuide } from "../components/PageGuide";
 
 const CONTROLS: { label: string; where: string; permission: string }[] = [
   { label: "Unlock a locked account", where: "Directory", permission: "ad.user.unlock" },
@@ -100,6 +101,16 @@ export function StatusView({ permissions }: { permissions: string[] }) {
           </button>
         </div>
       </div>
+
+      <PageGuide
+        title="Status"
+        summary="Verify live integrations (LDAPS, WinRM, SNMPv3, Syslog, OIDC), check your session's permissions, and trigger maintenance jobs."
+        steps={[
+          { label: "Integration status", detail: "Check whether AD, WinRM, SNMP, and OIDC are running in live, fixture, or disabled mode." },
+          { label: "Your controls", detail: "Review the Controls table to see which actions your current role can run." },
+          { label: "On-demand maintenance", detail: "Run telemetry retention purge, partition creation, or syslog forwarding immediately." },
+        ]}
+      />
 
       <dl className="kpis">
         <div className="kpi">

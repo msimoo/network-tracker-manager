@@ -12,9 +12,13 @@ import {
   type LocalAdminView,
   type MaintenanceWindowView,
   type ProcessView,
+  type ScheduledTaskView,
   type ServiceView,
   type SessionView,
+  type StartupItemView,
 } from "../api";
+import { PageGuide } from "../components/PageGuide";
+import { useUi } from "../i18n";
 
 function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
@@ -41,6 +45,21 @@ function age(value: string | null) {
   return `${days}d old`;
 }
 
+function inferDepartment(ep: EndpointSummary): string {
+  const name = ep.hostname.toUpperCase();
+  const os = (ep.os_name ?? "").toUpperCase();
+  if (os.includes("DOMAIN CONTROLLER") || name.includes("DC") || name.includes("SERVER") || name.includes("DB") || name.includes("KASPERSKY") || name.includes("BIOTIME")) {
+    return "Servers & DCs";
+  }
+  if (name.includes("PHARM")) return "Pharmacy";
+  if (name.includes("RADIO") || name.includes("X-RAY") || name.includes("CT-") || name.includes("LAB") || name.includes("ENDISCOP")) return "Radiology & Lab";
+  if (name.includes("FINANCE") || name.includes("ACCOUNT") || name.includes("MANAGE") || name.includes("MARKET")) return "Finance & Admin";
+  if (name.includes("CONTRAC")) return "Contracts";
+  if (name.includes("ER") || name.includes("CCU") || name.includes("OBS") || name.includes("MEDICAL") || name.includes("ADDMISSION") || name.includes("RECSPTION")) return "Clinical & Reception";
+  if (name.includes("IT-") || name.includes("DESKTOP-2P4RQ80")) return "IT & Network";
+  return "Workstations";
+}
+
 export function EndpointsView({
   canCollect,
   canManage,
@@ -58,6 +77,7 @@ export function EndpointsView({
   canSyncAd?: boolean;
   sites?: string[];
 }) {
+  const { t } = useUi();
   const [endpoints, setEndpoints] = useState<EndpointSummary[]>([]);
   const [ready, setReady] = useState(false);
   const [wolReady, setWolReady] = useState(false);
@@ -71,15 +91,32 @@ export function EndpointsView({
   const [processes, setProcesses] = useState<ProcessView[] | null>(null);
   const [eventLogs, setEventLogs] = useState<EventLogView[] | null>(null);
   const [localAdmins, setLocalAdmins] = useState<LocalAdminView[] | null>(null);
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskView[] | null>(null);
+  const [startupItems, setStartupItems] = useState<StartupItemView[] | null>(null);
   const [schedules, setSchedules] = useState<MaintenanceWindowView[]>([]);
+  const [controlTab, setControlTab] = useState<"triage" | "apps" | "security" | "power">("triage");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [deptFilter, setDeptFilter] = useState("all");
+  const [stateFilter, setStateFilter] = useState<"all" | "online" | "offline" | "winrm">("all");
+  const [locateQuery, setLocateQuery] = useState("");
+  const [locateMatches, setLocateMatches] = useState<EndpointSummary[] | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [form, setForm] = useState({ hostname: "", site: "", ip_address: "", mac_address: "" });
   const [confirmId, setConfirmId] = useState("");
   const [toolPanel, setToolPanel] = useState<
-    "" | "message" | "printer" | "rename" | "bulk_message" | "software" | "local_admin" | "schedule"
+    | ""
+    | "message"
+    | "printer"
+    | "rename"
+    | "bulk_message"
+    | "software"
+    | "local_admin"
+    | "schedule"
+    | "push_file"
   >("");
+  const [pushFileForm, setPushFileForm] = useState({ filename: "", content: "" });
   const [msgText, setMsgText] = useState("");
   const [printerUnc, setPrinterUnc] = useState("");
   const [renameValue, setRenameValue] = useState("");
@@ -345,6 +382,21 @@ export function EndpointsView({
   }
 
   const endpoint = endpoints.find((item) => item.id === selected) ?? null;
+  const departments = Array.from(new Set(endpoints.map(inferDepartment))).sort();
+  const filteredEndpoints = endpoints.filter((item) => {
+    if (deptFilter !== "all" && inferDepartment(item) !== deptFilter) return false;
+    if (stateFilter === "online" && item.online !== true) return false;
+    if (stateFilter === "offline" && item.online === true) return false;
+    if (stateFilter === "winrm" && !(item.os_name ?? "").toLowerCase().includes("winrm") && !(item.os_name ?? "").toLowerCase().includes("domain controller")) return false;
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.hostname.toLowerCase().includes(q) ||
+      (item.ip_address ?? "").toLowerCase().includes(q) ||
+      (item.mac_address ?? "").toLowerCase().includes(q) ||
+      (item.logged_in_user ?? "").toLowerCase().includes(q)
+    );
+  });
   const collected = endpoints.filter((item) => item.snapshot_at).length;
   const stale = endpoints.filter(
     (item) =>
@@ -363,6 +415,30 @@ export function EndpointsView({
           </p>
         </div>
         <div className="view-actions">
+          {canControl && (
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setStatus("");
+                try {
+                  const res = await api.sweepFleetHealth();
+                  setStatus(
+                    `Health sweep: ${res.online} online, ${res.offline} offline (${res.probed} probed).`,
+                  );
+                  await loadEndpoints();
+                } catch (err) {
+                  setStatus(describe(err));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Sweep health
+            </button>
+          )}
           {canSyncAd && (
             <button
               type="button"
@@ -395,6 +471,17 @@ export function EndpointsView({
           )}
         </div>
       </div>
+
+      <PageGuide
+        title="Endpoints"
+        summary="Control every Windows PC on your local network: live triage, app deployment, security policies, power, and scheduled maintenance."
+        steps={[
+          { label: "1. Sync or enroll PCs", detail: "Click Sync from AD to import domain computers automatically, or Add endpoint manually with IP/MAC." },
+          { label: "2. Select a PC", detail: "Click any hostname to view its installed software, drift history, and open the categorized Remote Control panel below." },
+          { label: "3. Bulk fleet actions", detail: "Check multiple PCs in the table to run Probe, GPUpdate, Broadcast, Restart, or Wake-on-LAN across all of them at once." },
+          { label: "4. Schedule maintenance", detail: "Use Scheduled maintenance windows at the bottom to queue after-hours updates or restarts with user warnings." },
+        ]}
+      />
 
       <dl className="kpis">
         <div className="kpi">
@@ -545,12 +632,128 @@ export function EndpointsView({
               <h2 className="panel-title" id="endpoint-list-title">
                 Enrolled endpoints
               </h2>
-              <span className="chip">{endpoints.length}</span>
+              <span className="chip">
+                {filteredEndpoints.length}
+                {filteredEndpoints.length !== endpoints.length ? ` / ${endpoints.length}` : ""}
+              </span>
               <span className="spacer" />
               <span className="node-kind">
                 {ready ? "collector ready" : "collector disabled"}
               </span>
             </div>
+            <div
+              className="panel-body"
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 8,
+                alignItems: "center",
+                borderBottom: "1px solid var(--rule-soft)",
+              }}
+            >
+              <input
+                type="search"
+                aria-label="Filter endpoints"
+                placeholder="Search hostname, IP, MAC, or user…"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                style={{ flex: "1 1 180px" }}
+              />
+              <select
+                aria-label="Filter by department"
+                value={deptFilter}
+                onChange={(e) => setDeptFilter(e.target.value)}
+              >
+                <option value="all">All departments</option>
+                {departments.map((dept) => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by status"
+                value={stateFilter}
+                onChange={(e) =>
+                  setStateFilter(e.target.value as "all" | "online" | "offline" | "winrm")
+                }
+              >
+                <option value="all">All states</option>
+                <option value="online">Online</option>
+                <option value="offline">Offline</option>
+                <option value="winrm">WinRM Ready</option>
+              </select>
+              {canBulk && filteredEndpoints.length > 0 && (
+                <button
+                  type="button"
+                  className="btn ghost tiny"
+                  onClick={() => setCheckedIds(filteredEndpoints.map((ep) => ep.id))}
+                >
+                  Select filtered ({filteredEndpoints.length})
+                </button>
+              )}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!locateQuery.trim()) {
+                    setLocateMatches(null);
+                    return;
+                  }
+                  setBusy(true);
+                  try {
+                    const hits = await api.locateUser(locateQuery.trim());
+                    setLocateMatches(hits);
+                    if (hits.length === 1) {
+                      setSelected(hits[0].id);
+                    }
+                  } catch (err) {
+                    setStatus(describe(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                style={{ display: "flex", gap: 6, alignItems: "center" }}
+              >
+                <input
+                  type="search"
+                  aria-label="Locate signed-in user"
+                  placeholder="Locate user on PC…"
+                  value={locateQuery}
+                  onChange={(e) => {
+                    setLocateQuery(e.target.value);
+                    if (!e.target.value.trim()) setLocateMatches(null);
+                  }}
+                  style={{ width: 150 }}
+                />
+                <button type="submit" className="btn ghost tiny" disabled={busy}>
+                  Locate
+                </button>
+              </form>
+            </div>
+            {locateMatches !== null && (
+              <div
+                className="panel-body"
+                style={{ borderBottom: "1px solid var(--rule-soft)", fontSize: 12 }}
+              >
+                {locateMatches.length === 0 ? (
+                  <span className="node-kind">No PC currently reports "{locateQuery}" signed in.</span>
+                ) : (
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className="chip ok">Found on {locateMatches.length} PC(s)</span>
+                    {locateMatches.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className="btn ghost tiny"
+                        onClick={() => setSelected(m.id)}
+                      >
+                        {m.hostname} ({m.logged_in_user})
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {canBulk && checkedIds.length > 0 && (
               <div
                 className="panel-body"
@@ -675,7 +878,7 @@ export function EndpointsView({
                   </tr>
                 </thead>
                 <tbody>
-                  {endpoints.map((item) => (
+                  {filteredEndpoints.map((item) => (
                     <tr key={item.id} className={item.id === selected ? "is-selected" : undefined}>
                       {canBulk && (
                         <td>
@@ -880,230 +1083,593 @@ export function EndpointsView({
             </h2>
             {endpoint.ip_address && <span className="chip">{endpoint.ip_address}</span>}
             {endpoint.mac_address && <span className="chip">{endpoint.mac_address}</span>}
+            <span className="chip">{inferDepartment(endpoint)}</span>
             <span className="spacer" />
+            <a
+              className="btn ghost tiny"
+              href={`/api/v1/endpoints/${encodeURIComponent(endpoint.id)}/rdp`}
+            >
+              Launch RDP (.rdp)
+            </a>
             <span className="node-kind">
               {endpoint.logged_in_user ? `Signed in: ${endpoint.logged_in_user}` : "No active user recorded"}
             </span>
           </div>
           <div className="panel-body">
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+            <div className="control-tabs" role="tablist" aria-label="PC control categories">
               <button
                 type="button"
-                className="btn ghost tiny"
-                disabled={busy}
-                onClick={() => void runAction("probe")}
+                role="tab"
+                className="control-tab"
+                aria-selected={controlTab === "triage"}
+                onClick={() => setControlTab("triage")}
               >
-                Probe now
+                {t("tab.triage")}
               </button>
               <button
                 type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => void runAction("gpupdate")}
+                role="tab"
+                className="control-tab"
+                aria-selected={controlTab === "apps"}
+                onClick={() => setControlTab("apps")}
               >
-                GPUpdate /force
+                {t("tab.apps")}
               </button>
               <button
                 type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => setToolPanel((p) => (p === "message" ? "" : "message"))}
+                role="tab"
+                className="control-tab"
+                aria-selected={controlTab === "security"}
+                onClick={() => setControlTab("security")}
               >
-                Send message
+                {t("tab.security")}
               </button>
               <button
                 type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => setToolPanel((p) => (p === "printer" ? "" : "printer"))}
+                role="tab"
+                className="control-tab"
+                aria-selected={controlTab === "power"}
+                onClick={() => setControlTab("power")}
               >
-                Map printer
+                {t("tab.power")}
               </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => void loadLiveSessions()}
-              >
-                Live sessions
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => void loadLiveServices()}
-              >
-                Services
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    setProcesses(await api.endpointProcesses(endpoint.id));
-                  } catch (err) {
-                    setStatus(describe(err));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                Processes
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    setEventLogs(await api.endpointEventLogs(endpoint.id, "System", 20));
-                  } catch (err) {
-                    setStatus(describe(err));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                Event logs
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    setLocalAdmins(await api.endpointLocalAdmins(endpoint.id));
-                  } catch (err) {
-                    setStatus(describe(err));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                Local admins
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => setToolPanel((p) => (p === "software" ? "" : "software"))}
-              >
-                Deploy app
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => void runAction("windows_update", { install: true })}
-              >
-                Windows Update
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => void runAction("bitlocker_status")}
-              >
-                BitLocker
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => void runAction("network_repair", { mode: "flush_dns" })}
-              >
-                Flush DNS
-              </button>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={busy || !ready}
-                onClick={() => void runAction("lock_screen")}
-              >
-                Lock screen
-              </button>
-              {canPower && (
-                <>
-                  <button
-                    type="button"
-                    className="btn ghost tiny"
-                    disabled={busy || !ready}
-                    onClick={() => void runAction("usb_storage", { enabled: false })}
-                  >
-                    Block USB
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost tiny"
-                    disabled={busy || !ready}
-                    onClick={() => void runAction("usb_storage", { enabled: true })}
-                  >
-                    Allow USB
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost tiny"
-                    disabled={busy || !ready}
-                    onClick={() =>
-                      void runAction(endpoint.quarantined ? "unquarantine" : "quarantine")
-                    }
-                  >
-                    {endpoint.quarantined ? "Lift quarantine" : "Quarantine PC"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost tiny"
-                    disabled={busy || !ready}
-                    onClick={() => void runAction("logoff")}
-                  >
-                    Force logoff
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost tiny"
-                    disabled={busy || !ready}
-                    onClick={() => void runAction("restart")}
-                  >
-                    Restart PC
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost tiny"
-                    disabled={busy || !ready}
-                    onClick={() => void runAction("shutdown")}
-                  >
-                    Shutdown PC
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost tiny"
-                    disabled={busy || !wolReady || !endpoint.mac_address}
-                    title={
-                      !wolReady
-                        ? "Wake-on-LAN is not configured"
-                        : !endpoint.mac_address
-                          ? "Record a MAC address first"
-                          : undefined
-                    }
-                    onClick={() => void runAction("wol")}
-                  >
-                    Wake-on-LAN
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost tiny"
-                    disabled={busy || !ready}
-                    onClick={() => setToolPanel((p) => (p === "rename" ? "" : "rename"))}
-                  >
-                    Rename PC
-                  </button>
-                </>
-              )}
             </div>
+
+            {controlTab === "triage" && (
+              <div className="control-grid">
+                <button
+                  type="button"
+                  className="control-btn"
+                  aria-label="Probe now"
+                  disabled={busy}
+                  onClick={() => void runAction("probe")}
+                >
+                  <strong>Probe now</strong>
+                  <small>Check online status, active user, CPU, RAM & IP/MAC</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void loadLiveSessions()}
+                >
+                  <strong>Live sessions</strong>
+                  <small>List active interactive & RDP users with per-session logoff</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      setProcesses(await api.endpointProcesses(endpoint.id));
+                    } catch (err) {
+                      setStatus(describe(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <strong>Processes</strong>
+                  <small>Inspect top memory/CPU processes and kill hung PIDs</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void loadLiveServices()}
+                >
+                  <strong>Services</strong>
+                  <small>View Windows services and restart Print Spooler, etc.</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      setEventLogs(await api.endpointEventLogs(endpoint.id, "System", 20));
+                    } catch (err) {
+                      setStatus(describe(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <strong>Event logs</strong>
+                  <small>Pull latest 20 System error/warning events</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const hw = await api.endpointHardware(endpoint.id);
+                      setStatus(
+                        `Hardware: ${hw.manufacturer ?? ""} ${hw.model ?? ""} · SN ${hw.serial_number ?? "?"} · ${hw.ram_gb ?? "?"} GB RAM · ${hw.disks.length} disk(s)`,
+                      );
+                    } catch (err) {
+                      setStatus(describe(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <strong>Hardware & SMART</strong>
+                  <small>Read BIOS serial, model, RAM, and SSD/HDD SMART health</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      setScheduledTasks(await api.endpointScheduledTasks(endpoint.id));
+                    } catch (err) {
+                      setStatus(describe(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <strong>Scheduled tasks</strong>
+                  <small>Inspect Windows Scheduled Tasks, run or disable them</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      setStartupItems(await api.endpointStartupItems(endpoint.id));
+                    } catch (err) {
+                      setStatus(describe(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <strong>Startup apps</strong>
+                  <small>Audit HKLM/HKCU Run entries and disable unwanted apps</small>
+                </button>
+              </div>
+            )}
+
+            {controlTab === "apps" && (
+              <div className="control-grid">
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("gpupdate")}
+                >
+                  <strong>GPUpdate /force</strong>
+                  <small>Force immediate Group Policy refresh on this PC</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("klist_purge")}
+                >
+                  <strong>Purge Kerberos</strong>
+                  <small>Refresh Kerberos tickets so new AD groups apply now</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => setToolPanel((p) => (p === "software" ? "" : "software"))}
+                >
+                  <strong>Deploy / Remove app</strong>
+                  <small>Silently install or uninstall software via winget ID</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("windows_update", { install: true })}
+                >
+                  <strong>Windows Update</strong>
+                  <small>Check missing patches, pending reboot, and trigger scan</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("disk_cleanup")}
+                >
+                  <strong>Disk cleanup</strong>
+                  <small>Purge Windows Temp and Update download cache</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("network_repair", { mode: "flush_dns" })}
+                >
+                  <strong>Flush DNS</strong>
+                  <small>Run ipconfig /flushdns to clear stale DNS cache</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("network_repair", { mode: "renew_dhcp" })}
+                >
+                  <strong>Renew DHCP</strong>
+                  <small>Run ipconfig /renew to refresh LAN IP lease</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => setToolPanel((p) => (p === "printer" ? "" : "printer"))}
+                >
+                  <strong>Map printer</strong>
+                  <small>Connect PC to a centralized print server UNC queue</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => setToolPanel((p) => (p === "message" ? "" : "message"))}
+                >
+                  <strong>Send message</strong>
+                  <small>Pop up a maintenance notice to logged-in users</small>
+                </button>
+                {canPower && (
+                  <button
+                    type="button"
+                    className="control-btn"
+                    disabled={busy || !ready}
+                    onClick={() => setToolPanel((p) => (p === "push_file" ? "" : "push_file"))}
+                  >
+                    <strong>Push staged file</strong>
+                    <small>Deliver a config/script to C:\IT-Stage (max 256 KB)</small>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {controlTab === "security" && (
+              <div className="control-grid">
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("defender_status")}
+                >
+                  <strong>Defender status</strong>
+                  <small>Check real-time protection and AV signature age</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("defender_scan", { scan_type: "QuickScan" })}
+                >
+                  <strong>Defender quick scan</strong>
+                  <small>Update signatures and trigger Windows Defender scan</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("bitlocker_status")}
+                >
+                  <strong>BitLocker status</strong>
+                  <small>Check drive encryption percentage and protection state</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      setLocalAdmins(await api.endpointLocalAdmins(endpoint.id));
+                    } catch (err) {
+                      setStatus(describe(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <strong>Local admins</strong>
+                  <small>Audit local Administrators group and add/remove accounts</small>
+                </button>
+                {canPower && (
+                  <>
+                    <button
+                      type="button"
+                      className="control-btn"
+                      disabled={busy || !ready}
+                      onClick={() => void runAction("usb_storage", { enabled: false })}
+                    >
+                      <strong>Block USB storage</strong>
+                      <small>Disable USB mass storage drives via USBSTOR policy</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn"
+                      disabled={busy || !ready}
+                      onClick={() => void runAction("usb_storage", { enabled: true })}
+                    >
+                      <strong>Allow USB storage</strong>
+                      <small>Re-enable USB mass storage on this workstation</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn"
+                      disabled={busy || !ready}
+                      onClick={() => void runAction("usb_whitelist_apply")}
+                    >
+                      <strong>Apply USB whitelist</strong>
+                      <small>Allow only approved USB hardware IDs from Security tab</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn"
+                      disabled={busy || !ready}
+                      onClick={() => void runAction("toggle_rdp", { enabled: true })}
+                    >
+                      <strong>Enable RDP</strong>
+                      <small>Allow Remote Desktop connections to this PC</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn"
+                      disabled={busy || !ready}
+                      onClick={() => void runAction("toggle_rdp", { enabled: false })}
+                    >
+                      <strong>Disable RDP</strong>
+                      <small>Block Remote Desktop connections to this PC</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn is-danger"
+                      disabled={busy || !ready}
+                      onClick={() =>
+                        void runAction(endpoint.quarantined ? "unquarantine" : "quarantine")
+                      }
+                    >
+                      <strong>{endpoint.quarantined ? "Lift quarantine" : "Quarantine PC"}</strong>
+                      <small>
+                        {endpoint.quarantined
+                          ? "Restore firewall rules and re-enable AD computer"
+                          : "Disable AD account, force logoff & isolate outbound traffic"}
+                      </small>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {controlTab === "power" && (
+              <div className="control-grid">
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("lock_screen")}
+                >
+                  <strong>Lock screen</strong>
+                  <small>Immediately lock the workstation console screen</small>
+                </button>
+                <button
+                  type="button"
+                  className="control-btn"
+                  disabled={busy || !ready}
+                  onClick={() => void runAction("power_plan", { mode: "prevent_sleep" })}
+                >
+                  <strong>Prevent sleep</strong>
+                  <small>Disable AC standby timeout for always-on kiosks/PCs</small>
+                </button>
+                {canPower && (
+                  <>
+                    <button
+                      type="button"
+                      className="control-btn"
+                      disabled={busy || !ready}
+                      onClick={() => void runAction("logoff")}
+                    >
+                      <strong>Force logoff</strong>
+                      <small>Sign out all active interactive/RDP user sessions</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn is-danger"
+                      disabled={busy || !ready}
+                      onClick={() => void runAction("restart")}
+                    >
+                      <strong>Restart PC</strong>
+                      <small>Schedule a remote reboot with user countdown warning</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn is-danger"
+                      disabled={busy || !ready}
+                      onClick={() => void runAction("shutdown")}
+                    >
+                      <strong>Shutdown PC</strong>
+                      <small>Schedule a remote power-off with countdown warning</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn"
+                      disabled={busy || !wolReady || !endpoint.mac_address}
+                      title={
+                        !wolReady
+                          ? "Wake-on-LAN is not configured"
+                          : !endpoint.mac_address
+                            ? "Record a MAC address first"
+                            : undefined
+                      }
+                      onClick={() => void runAction("wol")}
+                    >
+                      <strong>Wake-on-LAN</strong>
+                      <small>Send magic packet to wake a powered-off PC</small>
+                    </button>
+                    <button
+                      type="button"
+                      className="control-btn"
+                      disabled={busy || !ready}
+                      onClick={() => setToolPanel((p) => (p === "rename" ? "" : "rename"))}
+                    >
+                      <strong>Rename PC</strong>
+                      <small>Safely rename domain-joined computer (NetBIOS 1-15)</small>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {toolPanel === "push_file" && (
+              <form
+                className="form-panel"
+                style={{ marginBottom: 12 }}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const b64 = btoa(unescape(encodeURIComponent(pushFileForm.content)));
+                  void runAction("push_file", {
+                    filename: pushFileForm.filename,
+                    content_b64: b64,
+                  });
+                  setPushFileForm({ filename: "", content: "" });
+                }}
+              >
+                <label className="field">
+                  Filename (saved to C:\IT-Stage\)
+                  <input
+                    required
+                    placeholder="vpn-profile.conf"
+                    value={pushFileForm.filename}
+                    onChange={(e) => setPushFileForm({ ...pushFileForm, filename: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  File contents
+                  <textarea
+                    required
+                    rows={3}
+                    value={pushFileForm.content}
+                    onChange={(e) => setPushFileForm({ ...pushFileForm, content: e.target.value })}
+                    style={{ width: "100%", fontFamily: "monospace" }}
+                  />
+                </label>
+                <div className="form-actions">
+                  <button type="submit" className="btn tiny" disabled={busy}>
+                    Push file
+                  </button>
+                  <button type="button" className="btn ghost tiny" onClick={() => setToolPanel("")}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {scheduledTasks !== null && (
+              <div style={{ marginBottom: 12 }}>
+                <h3 style={{ margin: "0 0 6px" }}>Scheduled tasks ({scheduledTasks.length})</h3>
+                <ul className="rows" style={{ maxHeight: 200, overflowY: "auto" }}>
+                  {scheduledTasks.map((t) => (
+                    <li key={`${t.path}-${t.name}`}>
+                      <span className="row-main">
+                        <strong>{t.name}</strong>
+                        <small>{t.path}</small>
+                      </span>
+                      <span className="row-end" style={{ display: "flex", gap: 6 }}>
+                        <span className="chip">{t.state}</span>
+                        <button
+                          type="button"
+                          className="btn ghost tiny"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction("scheduled_task_control", {
+                              task_name: t.name,
+                              task_action: "run",
+                            })
+                          }
+                        >
+                          Run
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost tiny"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction("scheduled_task_control", {
+                              task_name: t.name,
+                              task_action: "disable",
+                            })
+                          }
+                        >
+                          Disable
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {startupItems !== null && (
+              <div style={{ marginBottom: 12 }}>
+                <h3 style={{ margin: "0 0 6px" }}>Startup apps ({startupItems.length})</h3>
+                <ul className="rows" style={{ maxHeight: 200, overflowY: "auto" }}>
+                  {startupItems.map((item) => (
+                    <li key={`${item.location}-${item.name}`}>
+                      <span className="row-main">
+                        <strong>{item.name}</strong>
+                        <small>{item.command}</small>
+                      </span>
+                      <span className="row-end">
+                        <button
+                          type="button"
+                          className="btn ghost tiny"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction("disable_startup_item", {
+                              name: item.name,
+                              location: item.location,
+                            })
+                          }
+                        >
+                          Remove
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {toolPanel === "message" && (
               <form

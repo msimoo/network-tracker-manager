@@ -8,6 +8,7 @@ import {
   type DirectorySummary,
   type LapsResponse,
 } from "../api";
+import { PageGuide } from "../components/PageGuide";
 
 const ROOT_KEY = "root";
 const MAX_PAGES = 10;
@@ -69,6 +70,12 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
   const [lapsTarget, setLapsTarget] = useState<DirectoryObject | null>(null);
   const [lapsReason, setLapsReason] = useState("");
   const [lapsResult, setLapsResult] = useState<LapsResponse | null>(null);
+  const [containerOpen, setContainerOpen] = useState(false);
+  const [containerKind, setContainerKind] = useState<"ou" | "group">("group");
+  const [containerParent, setContainerParent] = useState("");
+  const [containerName, setContainerName] = useState("");
+  const [viewingGroup, setViewingGroup] = useState<DirectoryObject | null>(null);
+  const [groupMemberList, setGroupMemberList] = useState<DirectoryObject[]>([]);
 
   const can = (permission: string) => permissions.includes(permission);
 
@@ -559,6 +566,26 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
               )}
             </span>
           )}
+          {node.object_type === "group" && (
+            <span className="node-actions">
+              {node.protected && <span className="chip warn">protected</span>}
+              <button
+                type="button"
+                className="btn ghost tiny"
+                onClick={async () => {
+                  setViewingGroup(node);
+                  try {
+                    const res = await api.groupMembers(node.id);
+                    setGroupMemberList(res.items);
+                  } catch (err) {
+                    setStatus(describe(err));
+                  }
+                }}
+              >
+                Members
+              </button>
+            </span>
+          )}
         </div>
         {isOu && isOpen && children && (
           <ul className="tree">
@@ -582,6 +609,15 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
           <p>Objects inside your assigned scope. Expand an OU or search across users, computers, and groups.</p>
         </div>
         <div className="view-actions">
+          {can("ad.group.manage") && (
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setContainerOpen((current) => !current)}
+            >
+              {containerOpen ? "Close OU/Group" : "New OU / Group"}
+            </button>
+          )}
           {can("ad.user.create") && (
             <>
               <button
@@ -608,6 +644,95 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
           )}
         </div>
       </div>
+
+      <PageGuide
+        title="Directory"
+        summary="Manage Active Directory OUs, users, security groups, and computer accounts in your assigned scope."
+        steps={[
+          { label: "Browse or search", detail: "Expand an OU in the tree or use the search bar to find any user, PC, or group." },
+          { label: "User controls", detail: "Unlock, reset or force password change, edit profile/workstation limits, set expiration, or manage groups." },
+          { label: "Create & bulk import", detail: "Use New user, Bulk CSV import (with Dry Run), or New OU / Group at the top right." },
+          { label: "Computers & LAPS", detail: "Enable, disable, move domain PCs between OUs, or retrieve audited Windows LAPS passwords." },
+        ]}
+      />
+
+      {containerOpen && (
+        <form
+          className="form-panel"
+          aria-label="Create OU or Security Group"
+          style={{ marginBottom: 18 }}
+          onSubmit={async (event) => {
+            event.preventDefault();
+            setBusy(true);
+            try {
+              if (containerKind === "ou") {
+                await api.createOu(containerParent, containerName.trim());
+                setStatus(`Created OU ${containerName.trim()}.`);
+              } else {
+                await api.createGroup(containerParent, containerName.trim());
+                setStatus(`Created security group ${containerName.trim()}.`);
+              }
+              setContainerName("");
+              setContainerOpen(false);
+              await loadChildren(containerParent);
+            } catch (err) {
+              setStatus(describe(err));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <h3>Create Organizational Unit or Security Group</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "140px 1fr 1fr", gap: 10 }}>
+            <label className="field">
+              Type
+              <select
+                value={containerKind}
+                onChange={(e) => setContainerKind(e.target.value as "ou" | "group")}
+              >
+                <option value="group">Security Group</option>
+                <option value="ou">Organizational Unit</option>
+              </select>
+            </label>
+            <label className="field">
+              Parent OU
+              <select
+                required
+                value={containerParent}
+                onChange={(e) => setContainerParent(e.target.value)}
+              >
+                <option value="">Select parent OU…</option>
+                {allOus.map((ou) => (
+                  <option key={ou.id} value={ou.id}>
+                    {ou.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Name
+              <input
+                required
+                placeholder="VPN Users or Contractors"
+                value={containerName}
+                onChange={(e) => setContainerName(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="form-actions">
+            <button type="submit" className="btn tiny" disabled={busy}>
+              Create
+            </button>
+            <button
+              type="button"
+              className="btn ghost tiny"
+              onClick={() => setContainerOpen(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
 
       {bulkOpen && (
         <section className="form-panel" aria-label="Bulk CSV user import" style={{ marginBottom: 18 }}>
@@ -1059,6 +1184,34 @@ export function DirectoryView({ permissions }: { permissions: string[] }) {
                   <code>{lapsResult.password}</code>
                 </p>
               )}
+            </div>
+          )}
+
+          {viewingGroup && (
+            <div className="form-panel" aria-label={`Members of ${viewingGroup.name}`}>
+              <h3>Group members — {viewingGroup.name}</h3>
+              {groupMemberList.length === 0 ? (
+                <p className="node-kind">No members in this group.</p>
+              ) : (
+                <ul className="rows" style={{ marginBottom: 10 }}>
+                  {groupMemberList.map((m) => (
+                    <li key={m.id}>
+                      <span className="row-main">
+                        <strong>{m.name}</strong>
+                        <small>{m.distinguished_name}</small>
+                      </span>
+                      <span className="chip">{m.object_type}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <button
+                type="button"
+                className="btn ghost tiny"
+                onClick={() => setViewingGroup(null)}
+              >
+                Close
+              </button>
             </div>
           )}
 

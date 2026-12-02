@@ -11,9 +11,22 @@ import {
   type AlertPage,
 } from "../api";
 import { Faceplate } from "../components/Faceplate";
+import { NetworkScene3D, type NetworkNode3D } from "../components/NetworkScene3D";
+import { PageGuide } from "../components/PageGuide";
 import { TrafficChart } from "../components/TrafficChart";
+import { Button } from "@/components/ui/button";
+import { useUi } from "../i18n";
 
-type Destination = "alerts" | "directory" | "telemetry" | "activity";
+type Destination =
+  | "alerts"
+  | "directory"
+  | "telemetry"
+  | "activity"
+  | "endpoints"
+  | "infrastructure"
+  | "ops"
+  | "hospital"
+  | "advanced";
 
 function describe(error: unknown) {
   return error instanceof ApiError ? error.message : "Request failed";
@@ -31,6 +44,8 @@ function outcomeClass(outcome: string) {
 }
 
 export function Overview({ onNavigate }: { onNavigate: (view: Destination) => void }) {
+  const { lang } = useUi();
+  const isAr = lang === "ar";
   const [summary, setSummary] = useState<DirectorySummary | null>(null);
   const [devices, setDevices] = useState<NetworkDevice[]>([]);
   const [events, setEvents] = useState<AuditEvent[]>([]);
@@ -142,6 +157,17 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
           <p>Directory health and switch throughput for the pilot scope.</p>
         </div>
         <div className="view-actions">
+          <a
+            className="btn ghost"
+            href="/api/v1/reports/compliance.html"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Executive report (PDF)
+          </a>
+          <a className="btn ghost" href="/api/v1/reports/compliance.csv">
+            Compliance CSV
+          </a>
           <button
             type="button"
             className="btn ghost"
@@ -155,6 +181,152 @@ export function Overview({ onNavigate }: { onNavigate: (view: Destination) => vo
           </button>
         </div>
       </div>
+
+      <PageGuide
+        title="Overview"
+        summary="Live operational snapshot of Active Directory totals, active alerts, switch traffic, and recent audit events."
+        steps={[
+          { label: "Check KPIs", detail: "Spot locked AD accounts, active alerts, and switch link status at a glance." },
+          { label: "Jump directly", detail: "Click any section card or sidebar group to act on users, PCs, switches, or policies." },
+          { label: "Auto-refresh", detail: "Toggle Auto-refresh in the top-right to keep switch throughput charts updating live." },
+        ]}
+      />
+
+      {/* Signature Live Network Health Pulse Hero */}
+      {(() => {
+        const issueTotal = (locked > 0 ? 1 : 0) + (failing.length > 0 ? 1 : 0) + (alertCount > 0 ? 1 : 0);
+        const hasIssues = issueTotal > 0;
+        return (
+          <section className={`health-hero${hasIssues ? " is-alert" : ""}`} aria-label="Local network health">
+            <div className="health-hero-left">
+              <span className="health-beacon" aria-hidden="true" />
+              <div>
+                <h2>
+                  {hasIssues
+                    ? isAr
+                      ? `يوجد ${issueTotal} مشكلة تحتاج انتباهك الآن`
+                      : `${issueTotal} issue${issueTotal === 1 ? "" : "s"} need your attention right now`
+                    : isAr
+                      ? "الشبكة المحلية والدليل النشط يعملان بشكل ممتاز"
+                      : "All local network & Active Directory systems healthy"}
+                </h2>
+                <p>
+                  {isAr
+                    ? `${summary?.users ?? "—"} مستخدم · ${devices.length} سويتش (${totalPorts} منفذ) · ${alertCount} تنبيه نشط`
+                    : `${summary?.users ?? "—"} users in scope · ${devices.length} switch${devices.length === 1 ? "" : "es"} (${totalPorts} ports) · ${alertCount} active alert${alertCount === 1 ? "" : "s"}`}
+                </p>
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <Button type="button" onClick={() => onNavigate("endpoints")}>
+                {isAr ? "التحكم بالأجهزة (PCs)" : "Control PCs & RDP"}
+              </Button>
+              <Button type="button" variant="outline" onClick={() => onNavigate("infrastructure")}>
+                {isAr ? "خريطة الشبكة والفحص" : "Topology & LAN Scan"}
+              </Button>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Plain-Language "Needs Attention Now" Triage Strip */}
+      {(locked > 0 || failing.length > 0 || alertCount > 0) && (
+        <div className="triage-strip" aria-label="Issues needing attention">
+          {locked > 0 && (
+            <div className="triage-card">
+              <div>
+                <strong>
+                  {isAr ? `${locked} حساب مقفل في الدليل النشط` : `${locked} locked AD account${locked === 1 ? "" : "s"}`}
+                </strong>
+                <span>{isAr ? "الموظف لا يستطيع تسجيل الدخول" : "Staff cannot sign in until unlocked"}</span>
+              </div>
+              <button type="button" className="btn tiny" onClick={() => onNavigate("directory")}>
+                {isAr ? "فك القفل" : "Unlock →"}
+              </button>
+            </div>
+          )}
+          {failing.length > 0 && (
+            <div className="triage-card is-crit">
+              <div>
+                <strong>
+                  {isAr ? `${failing.length} سويتش لا يستجيب` : `${failing.length} switch${failing.length === 1 ? "" : "es"} unreachable`}
+                </strong>
+                <span>{failing.map((d) => d.name).join(", ")}</span>
+              </div>
+              <button type="button" className="btn tiny" onClick={() => onNavigate("telemetry")}>
+                {isAr ? "فحص السويتش" : "Inspect →"}
+              </button>
+            </div>
+          )}
+          {alertCount > 0 && (
+            <div className="triage-card is-crit">
+              <div>
+                <strong>
+                  {isAr ? `${alertCount} تنبيه نشط على الشبكة` : `${alertCount} active network alert${alertCount === 1 ? "" : "s"}`}
+                </strong>
+                <span>{isAr ? "راجع التنبيهات واعتمدها أو أغلقها" : "Review, acknowledge, or resolve"}</span>
+              </div>
+              <button type="button" className="btn tiny" onClick={() => onNavigate("alerts")}>
+                {isAr ? "عرض التنبيهات" : "Open Alerts →"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 6-Tile Plain-Language Quick Task Launcher for Mid/Low-Level Staff */}
+      <div className="quick-grid" aria-label="Common IT tasks">
+        <button type="button" className="quick-tile" onClick={() => onNavigate("directory")}>
+          <span className="quick-tile-kicker">{isAr ? "المستخدمون" : "Users & AD"}</span>
+          <strong>{isAr ? "فك قفل / كلمة مرور" : "Unlock or Reset User"}</strong>
+          <small>{isAr ? "ابحث عن موظف، فك القفل، أو أعد تعيين كلمة المرور" : "Find staff, unlock accounts, reset passwords"}</small>
+        </button>
+        <button type="button" className="quick-tile" onClick={() => onNavigate("endpoints")}>
+          <span className="quick-tile-kicker">{isAr ? "أجهزة الكمبيوتر" : "Workstations"}</span>
+          <strong>{isAr ? "تحكم بجهاز / RDP" : "Find PC or Open RDP"}</strong>
+          <small>{isAr ? "حدد جهاز الموظف، أعد التشغيل، أو افتح سطح المكتب البعيد" : "Locate user's PC, restart, clear print queue, RDP"}</small>
+        </button>
+        <button type="button" className="quick-tile" onClick={() => onNavigate("hospital")}>
+          <span className="quick-tile-kicker">{isAr ? "السويتشات و QR" : "Ports & QR"}</span>
+          <strong>{isAr ? "تحديد منفذ السويتش" : "Locate Switch Port"}</strong>
+          <small>{isAr ? "اعرف منفذ السويتش لأي جهاز أو امسح رمز QR للأصل" : "See which port any PC is plugged into or scan QR"}</small>
+        </button>
+        <button type="button" className="quick-tile" onClick={() => onNavigate("infrastructure")}>
+          <span className="quick-tile-kicker">{isAr ? "الشبكة المحلية" : "Local LAN"}</span>
+          <strong>{isAr ? "فحص الشبكة والخريطة" : "Scan LAN & Topology"}</strong>
+          <small>{isAr ? "اكشف الأجهزة الدخيلة وراقب خريطة الشبكة و DNS/DHCP" : "Spot rogue IPs, view live map, manage DNS/DHCP"}</small>
+        </button>
+        <button type="button" className="quick-tile" onClick={() => onNavigate("ops")}>
+          <span className="quick-tile-kicker">{isAr ? "الدعم والأصول" : "Helpdesk"}</span>
+          <strong>{isAr ? "التذاكر والأصول" : "Tickets & Asset Labels"}</strong>
+          <small>{isAr ? "عالج بلاغات الأقسام، اطبع ملصقات QR، أو احظر IP" : "Resolve tickets, print QR stickers, block rogue IP"}</small>
+        </button>
+        <button type="button" className="quick-tile" onClick={() => onNavigate("advanced")}>
+          <span className="quick-tile-kicker">{isAr ? "متقدم" : "Automation"}</span>
+          <strong>{isAr ? "واي فاي، تحديثات، SSH" : "Wi-Fi, Patches & SSH"}</strong>
+          <small>{isAr ? "خرائط الواي فاي، تحديثات CVE، NetFlow، وتعيين الموظفين" : "Wi-Fi heatmap, CVE patches, NetFlow, onboarding"}</small>
+        </button>
+      </div>
+
+      {/* Interactive Three.js 3D Local Network Topology */}
+      <NetworkScene3D
+        title={isAr ? "خريطة الشبكة المحلية ثلاثية الأبعاد (3D)" : "Live 3D Local Network Topology"}
+        subtitle={
+          isAr
+            ? "اسحب للتدوير · الأخضر = سليم · الأحمر = يحتاج مراجعة"
+            : "Drag to orbit · Emerald = Healthy · Red = Needs Attention"
+        }
+        nodes={
+          devices.map(
+            (d): NetworkNode3D => ({
+              id: d.id,
+              label: d.name,
+              role: "switch",
+              status: d.status === "error" ? "error" : "ok",
+            }),
+          )
+        }
+      />
 
       <dl className="kpis">
         <div className="kpi">
